@@ -70,7 +70,8 @@ $jobs = @(
   @{ task='nds_trk3';         log='F:\nds\output\taskS\_trk3.log';         done='=== TRK3 DONE ===' },
   @{ task='nds_nse28';        log='F:\nds\output\taskS\_nse28.log';        done='=== NSE28 DONE ===' },
   @{ task='nds_final11';      log='F:\nds\output\taskS\_final11.log';      done='=== FINAL11 DONE ===' },
-  @{ task='nds_final11h';     log='F:/nds/output/taskS/_final11h.log';     done='=== FINAL11H DONE ===' }
+  @{ task='nds_final11h';     log='F:/nds/output/taskS/_final11h.log';     done='=== FINAL11H DONE ===' },
+  @{ task='nds_noduph';       log='F:/nds/output/taskS/_noduph.log';       done='=== NODUPH DONE ===' }
 )
 foreach ($j in $jobs) {
   $t = Get-ScheduledTask -TaskName $j.task -ErrorAction SilentlyContinue
