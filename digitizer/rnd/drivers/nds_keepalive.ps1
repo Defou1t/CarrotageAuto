@@ -57,7 +57,20 @@ $jobs = @(
   @{ task='nds_nodupx';       log='F:\nds\output\taskS\_nodupx.log';       done='=== NODUPX DONE ===' },
   @{ task='nds_final_exif2';  log='F:\nds\output\taskS\_final_exif2.log';  done='=== FINAL EXIF2 DONE ===' },
   @{ task='nds_nse26';        log='F:\nds\output\taskS\_nse26.log';        done='=== NSE26 DONE ===' },
-  @{ task='nds_segpath';      log='F:\nds\output\taskS\_segpath.log';      done='=== SEGPATH DONE ===' }
+  @{ task='nds_segpath';      log='F:\nds\output\taskS\_segpath.log';      done='=== SEGPATH DONE ===' },
+  @{ task='nds_segpath2';     log='F:\nds\output\taskS\_segpath2.log';     done='=== SEGPATH2 DONE ===' },
+  @{ task='nds_segpath3';     log='F:\nds\output\taskS\_segpath3.log';     done='=== SEGPATH3 DONE ===' },
+  @{ task='nds_segpath4';     log='F:\nds\output\taskS\_segpath4.log';     done='=== SEGPATH4 DONE ===' },
+  @{ task='nds_exclfull';     log='F:\nds\output\taskS\_exclfull.log';     done='=== EXCLFULL DONE ===' },
+  @{ task='nds_lvlw';         log='F:\nds\output\taskS\_lvlw.log';         done='=== LVLW DONE ===' },
+  @{ task='nds_abnse27';      log='F:\nds\output\taskS\_abnse27.log';      done='=== ABNSE27 DONE ===' },
+  @{ task='nds_vlmg';         log='F:\nds\output\taskS\_vlmg.log';         done='=== VLMG DONE ===' },
+  @{ task='nds_trk';          log='F:\nds\output\taskS\_trk.log';          done='=== TRK DONE ===' },
+  @{ task='nds_trk2';         log='F:\nds\output\taskS\_trk2.log';         done='=== TRK2 DONE ===' },
+  @{ task='nds_trk3';         log='F:\nds\output\taskS\_trk3.log';         done='=== TRK3 DONE ===' },
+  @{ task='nds_nse28';        log='F:\nds\output\taskS\_nse28.log';        done='=== NSE28 DONE ===' },
+  @{ task='nds_final11';      log='F:\nds\output\taskS\_final11.log';      done='=== FINAL11 DONE ===' },
+  @{ task='nds_final11h';     log='F:/nds/output/taskS/_final11h.log';     done='=== FINAL11H DONE ===' }
 )
 foreach ($j in $jobs) {
   $t = Get-ScheduledTask -TaskName $j.task -ErrorAction SilentlyContinue
