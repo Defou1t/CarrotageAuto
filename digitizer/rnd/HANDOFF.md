@@ -1282,3 +1282,6 @@ p = 0.95, аудиторские Δ = −7 при p = 0.33). ⇒ Больше с
   всего с цветами шапки 615. `taskS/header_cloud/{rest_items.json, header_colors.json}` (прежний — `header_colors_pre1129.json`),
   копия в `auto/models/header_colors_v1.json`. Прод на 135 листах → `final_2026-11/FINAL_hdr` (`nds_final11h`, `_final11h.log`),
   счёт `score_FINAL_hdr.pkl`; затем — сверка с FINAL11 на тех же листах и замена в FINAL (старые — в карантин).
+- 29.11 13:25 FINAL_hdr: обменов всего 2 (↑1 / ↓1), именных 361 → 361; 132 листа байт в байт как FINAL11. В FINAL заменены 3 листа
+  (KEHICH_102 TM, Lokachi_027 INNK1, Solotvyno_015 PRM; старые — карантин `2026-11-29_final_replaced`, дубли — `2026-11-29_final_hdr_dups`),
+  `score_FINAL.pkl` обновлён (прежний — `score_FINAL_pre1129.pkl`): FINAL именных 4857, безымянных 4984. §6.386 исчерпан.
