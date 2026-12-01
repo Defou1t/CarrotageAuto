@@ -27,83 +27,19 @@ def odir(mode, sheet):
 
 
 def feats(job):
+    """признаки листа — тем же кодом, что прод (`auto/sheet_check.features`, §6.397)"""
     mode, sheet = job
-    from extract_nlgx import extract, NULL
-    from _multi_replica_probe import dense
+    sys.path.insert(0, r"F:/nds/Auto")
+    from auto import sheet_check as SC
     d = odir(mode, sheet)
     got = next(iter(sorted(d.glob("*_auto.nlgx"))), None) if d.is_dir() else None
     if got is None:
         return sheet, None
+    rd = lambda pat, dflt: next((json.loads(q.read_text(encoding="utf-8")) for q in d.glob(pat)), dflt)
     try:
-        m = extract(str(got))
+        return sheet, SC.features(got, rd("*_pick.json", {}), rd("*_detour.json", []))
     except Exception:
         return sheet, None
-    pk = {}
-    try:
-        pk = json.loads(next(d.glob("*_pick.json")).read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    det = []
-    try:
-        det = json.loads(next(d.glob("*_detour.json")).read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    trk = {s["name"]: s.get("track", 0) for s in pk.get("slots", [])}
-    src = {s["name"]: s.get("src", "") for s in pk.get("slots", [])}
-    T = {t.get("track", 0): t for t in pk.get("tracks", [])}
-    da = m.get("depth_axis") or {}
-    span = abs(float(da.get("bottom_y") or 0) - float(da.get("top_y") or 0)) or 1.0
-    C = []
-    for c in m["curves"]:
-        nn = sum(1 for x in c["xs"] if x != NULL)
-        if (trk and c["name"] not in trk) or (not trk and nn < 50):     # служебные кривые выдачи («DA1», 33 точки)
-            continue
-        xd = dense(c)
-        segs = c.get("segments") or []
-        lv_rows = sum(int(b) - int(a) + 1 for a, b, l in segs if int(l) > 0)
-        C.append(dict(name=c["name"], track=trk.get(c["name"], 0), src=src.get(c["name"], ""), xd=xd,
-                      cov=len(xd) / span, nn=nn, nseg=len(segs), maxlv=max([int(l) for _, _, l in segs] or [0]),
-                      lvfrac=lv_rows / max(1, len(xd)),
-                      xstd=float(np.std(list(xd.values()))) if xd else 0.0))
-    occ = collections.Counter(c["track"] for c in C)
-    # близость кривых одного трека
-    for c in C:
-        c["near_med"], c["near_frac"] = 999.0, 0.0
-    for i in range(len(C)):
-        for j in range(i + 1, len(C)):
-            if C[i]["track"] != C[j]["track"]:
-                continue
-            com = set(C[i]["xd"]) & set(C[j]["xd"])
-            if len(com) < 30:
-                continue
-            dx = np.array([abs(C[i]["xd"][y] - C[j]["xd"][y]) for y in com])
-            md, fr = float(np.median(dx)), float(np.mean(dx < 6))
-            for k in (i, j):
-                C[k]["near_med"] = min(C[k]["near_med"], md)
-                C[k]["near_frac"] = max(C[k]["near_frac"], fr)
-    ndet = collections.Counter(x.get("curve") for x in det)
-    curves = []
-    for c in C:
-        t = T.get(c["track"], {})
-        curves.append(dict(
-            name=c["name"], occ=occ[c["track"]], cov=c["cov"], nn=c["nn"], nseg=c["nseg"], maxlv=c["maxlv"], lvfrac=c["lvfrac"],
-            xstd=c["xstd"], near_med=min(c["near_med"], 300.0), near_frac=c["near_frac"],
-            src_dec=float(c["src"] == "dec"), src_prod=float(c["src"] == "prod"),
-            t_agree_med=float(t.get("agree_med", -1) or -1), t_agree_frac=float(t.get("agree_frac", -1) or -1),
-            t_len_ratio=float(t.get("len_ratio", -1) or -1), t_spread=float(t.get("spread", -1) or -1),
-            t_dec=float(bool(t.get("dec"))), t_ndiff=float(abs((t.get("n_dec") or 0) - (t.get("n_prod") or 0))),
-            ndet=ndet.get(c["name"], 0)))
-    if not curves:
-        return sheet, None
-    A = lambda k: [x[k] for x in curves]
-    sf = dict(n=len(curves), ntr=len(occ), maxocc=max(occ.values()), flips=sum(1 for s in pk.get("slots", []) if s.get("flip")),
-              gated=float(bool(pk.get("gated"))),
-              cov_min=min(A("cov")), cov_mean=float(np.mean(A("cov"))), nseg_max=max(A("nseg")), maxlv=max(A("maxlv")),
-              lvfrac_mean=float(np.mean(A("lvfrac"))), near_med_min=min(A("near_med")), near_frac_max=max(A("near_frac")),
-              src_dec=float(np.mean(A("src_dec"))), agree_med_max=max(A("t_agree_med")), agree_frac_min=min(A("t_agree_frac")),
-              len_ratio_min=min(A("t_len_ratio")), spread_max=max(A("t_spread")), ndiff_max=max(A("t_ndiff")),
-              ndet=len(det), det_pmin=min([x.get("p", 1.0) for x in det] or [1.0]))
-    return sheet, dict(sheet=sf, curves=curves)
 
 
 def prec_at(y, s, cov):
@@ -126,6 +62,7 @@ def main():
     ap.add_argument("--mode", default="NSE28")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--perms", type=int, default=0, help="только лист: N перестановок скважин по фолдам (устойчивость)")
+    ap.add_argument("--save-model", default="", help="§6.397: модель на всех метках (поле+вне+сорт A) → pickle {model, keys}")
     ap.add_argument("--order", default="", help="§6.397: каталог FINAL — замер и список порядка проверки рядом с ним")
     a = ap.parse_args()
     well = {q.name: q.parent.parent.name for q in ARCH.glob("*/wlg/*.nlgx")}
@@ -156,6 +93,14 @@ def main():
             if c["name"] in cv:
                 CK = [k for k in c if k != "name"]
                 rows_c.append((part, g, [c[k] for k in CK] + [sf[k] for k in SK], float(cv[c["name"]] == "верно"), c["occ"]))
+    if a.save_model:
+        import pickle
+        Xall = np.array([r[2] for r in rows_s], float); yall = np.array([r[3] for r in rows_s])
+        mdl = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, l2_regularization=1.0,
+                                             random_state=0).fit(Xall, yall)
+        pickle.dump(dict(model=mdl, keys=SK, n=len(yall), src=f"pop 24.11 / {a.mode}"), open(a.save_model, "wb"))
+        print(f"модель → {a.save_model} ({len(yall)} листов, признаков {len(SK)})")
+        return
     if a.perms:
         tr = [r for r in rows_s if r[0] != "сорт A"]; te = [r for r in rows_s if r[0] == "сорт A"]
         X = np.array([r[2] for r in tr], float); y = np.array([r[3] for r in tr]); g = [r[1] for r in tr]

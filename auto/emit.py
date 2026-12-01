@@ -1126,6 +1126,15 @@ def emit(sheet, traces, out, stem, rgb=None, frame_nlgx=None, mnemonics_path=Non
     if frame_nlgx:
         res.update(emit_into_frame(traces, frame_nlgx, sheet.frame, out, stem,
                                    mnemonics_path, image=image, las=las, cv=cv))
+        # §6.397: самопроверка листа — `<stem>_check.json` (оценка «все кривые верны»; трассы не меняются, ошибки не роняют отгрузку)
+        _cvc = cv
+        if _cvc is None:
+            from .config import DEFAULT as _D1
+            _cvc = _D1.cv
+        _scp = getattr(_cvc, "sheet_check", "") or ""
+        if _scp:
+            from . import sheet_check as _SC
+            _SC.check_pass(_scp, out, stem)
     return res
 
 

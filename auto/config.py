@@ -533,6 +533,10 @@ class CVParams:
     #   сорт A 444 → 448 (безымянных −1, 1 лист). Лист без ответа шапки — без изменений. Файл — список листов заказчика, НЕ в git
     #   (на другой машине копировать вручную; нет файла — правило молча не действует). ⚠ ОТКАТ = "". Повтор гасит сам (`hdrswap=`).
     header_swap: str = "header_colors_v1.json"
+    # §6.397: самопроверка листа — модель (`_sheet_triage.py --save-model`) в auto/models или путь; "" = выкл. Пишет `<stem>_check.json`
+    #   {p_all_ok} — порядок проверки для эксперта (по возрастанию). Трассы НЕ меняются. ✅ 01.12: нижние 20% листов — 94.9% с ошибкой
+    #   (×1.99), первые 50% списка находят 83% листов с ошибкой; сорт A ×1.47. Список партии — `digitizer/rnd/_check_order.py`.
+    sheet_check: str = "sheet_check_v1.pkl"
     rowdec_link_model: str = "link_model.pkl"     # модель перехода (`_link_train.py`) в auto/models или полный путь
     rowdec_inert_w: float = 1.0
     rowdec_inert_alpha: float = 0.3
