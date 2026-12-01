@@ -91,6 +91,19 @@ def job(args):
                 if g is not None and len(g) >= 200:
                     md, cv = cmp(best[1]["d"], g, len(g)); rec["hon_cand"] = md <= 3 and cv >= 0.9
                 rec["same_as_our"] = cmp(best[1]["d"], d, len(d))[0] <= 3
+        if hon_our is False and g is not None and len(g) >= 200:      # §6.396: потолок — честный кандидат, его цвет и держатель
+            hc = [c for c in cands if c["track"] == trk[n] and (lambda r: r[0] <= 3 and r[1] >= 0.9)(cmp(c["d"], g, len(g)))]
+            rec["c_hon"] = len(hc) > 0
+            hcol = [c for c in hc if c["fam"] == h]
+            rec["c_hon_col"] = len(hcol) > 0
+            hold = "none"
+            if hcol:
+                c = hcol[0]
+                holders = [m for m in ours if m != n and len(ours[m]) >= 200 and cmp(c["d"], ours[m], len(c["d"]))[0] <= 3]
+                if holders:
+                    hm = H.get(holders[0])
+                    hold = "same" if hm == h else "other"
+            rec["c_hold"] = hold
         recs.append(rec)
     return sheet, dict(recs=recs, sanity=sanity)
 
@@ -122,6 +135,15 @@ def main():
     print(f"есть свободный кандидат цвета шапки: {len(act)} (прод {sum(1 for r in act if r['cand'] == 'prod')}, декодер "
           f"{sum(1 for r in act if r['cand'] == 'dec')}); неверно → верно {fix}, верно → неверно {brk}, неверно → неверно "
           f"{sum(1 for r in act if r['hon_our'] is False and not r['hon_cand'])}, верно → верно {sum(1 for r in act if r['hon_our'] and r['hon_cand'])}")
+    W = [r for r in R if r["hon_our"] is False and "c_hon" in r]
+    if W:
+        adr = [r for r in W if r["c_hon"] and r["c_hon_col"] and r["c_hold"] in ("none", "other")]
+        print(f"§6.396 потолок: неверных хроматических слотов {len(W)}; честный кандидат в пуле трека {sum(r['c_hon'] for r in W)}; "
+              f"из них цвета шапки {sum(r['c_hon_col'] for r in W)}; держатель: никто {sum(1 for r in W if r['c_hon_col'] and r['c_hold'] == 'none')}, "
+              f"слот с другим цветом шапки {sum(1 for r in W if r['c_hon_col'] and r['c_hold'] == 'other')}, с тем же "
+              f"{sum(1 for r in W if r['c_hon_col'] and r['c_hold'] == 'same')}; цвет туши нашей ≠ шапке у адресуемых "
+              f"{sum(1 for r in adr if r['ofam'] != r['hfam'])}")
+        print(f"★ КРИТЕРИЙ §6.396: адресуемых {len(adr)} ≥ 80 → {'СТЕНД РАСКЛАДКИ' if len(adr) >= 80 else '⛔'}")
     ok = fix - brk >= 15 and brk <= fix / 4
     print(f"★ КРИТЕРИЙ §6.394: {fix} − {brk} = {fix - brk:+d} ≥ +15, испорченных ≤ ¼ → {'РУЧКА + A/B' if ok else '⛔'}")
 
