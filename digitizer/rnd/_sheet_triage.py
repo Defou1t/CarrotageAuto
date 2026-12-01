@@ -22,7 +22,8 @@ ARCH = Path(r"F:/nds/projects/Archive")
 
 def odir(mode, sheet):
     st = Path(sheet).stem
-    return RP / mode / f"{st[:40]}_{hashlib.md5(st.encode('utf-8')).hexdigest()[:8]}"
+    base = Path(mode) if ("/" in mode or "\\" in mode) else RP / mode       # каталог выдачи (FINAL) или режим повтора
+    return base / f"{st[:40]}_{hashlib.md5(st.encode('utf-8')).hexdigest()[:8]}"
 
 
 def feats(job):
@@ -125,6 +126,7 @@ def main():
     ap.add_argument("--mode", default="NSE28")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--perms", type=int, default=0, help="только лист: N перестановок скважин по фолдам (устойчивость)")
+    ap.add_argument("--order", default="", help="§6.397: каталог FINAL — замер и список порядка проверки рядом с ним")
     a = ap.parse_args()
     well = {q.name: q.parent.parent.name for q in ARCH.glob("*/wlg/*.nlgx")}
     lab = collections.defaultdict(dict)          # (часть, лист) → {кривая: причина}
@@ -176,6 +178,47 @@ def main():
             print(f"  перестановка {seed}: лист OOF@35% {P[-1]:.1%}, сорт A {PA[-1]:.1%} (отобрано {sel.mean():.1%})", flush=True)
         print(f"★ устойчивость ({a.perms} перестановок скважин): OOF@35% медиана {np.median(P):.1%} [{min(P):.1%}..{max(P):.1%}], "
               f"сорт A медиана {np.nanmedian(PA):.1%} [{np.nanmin(PA):.1%}..{np.nanmax(PA):.1%}]")
+        return
+    if a.order:                                   # §6.397: замер «нижние 20%» и список порядка проверки для FINAL
+        mk = lambda: HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, l2_regularization=1.0,
+                                                    random_state=0)
+        tr = [r for r in rows_s if r[0] != "сорт A"]; te = [r for r in rows_s if r[0] == "сорт A"]
+        X = np.array([r[2] for r in tr], float); y = np.array([r[3] for r in tr]); g = np.array([r[1] for r in tr])
+        oof = np.zeros(len(y))
+        for f_tr, f_te in GroupKFold(5).split(X, y, g):
+            oof[f_te] = mk().fit(X[f_tr], y[f_tr]).predict_proba(X[f_te])[:, 1]
+        k = int(round(0.2 * len(y))); low = np.argsort(oof)[:k]
+        e_all, e_low = 1 - y.mean(), 1 - y[low].mean()
+        m_tr = mk().fit(X, y)
+        Xa = np.array([r[2] for r in te], float); ya = np.array([r[3] for r in te]); sa = m_tr.predict_proba(Xa)[:, 1]
+        ka = int(round(0.2 * len(ya))); lowa = np.argsort(sa)[:ka]
+        ea_all, ea_low = 1 - ya.mean(), 1 - ya[lowa].mean()
+        # полезность порядка: какая доля листов с ошибкой найдена, если проверить первые X% списка
+        o = np.argsort(oof); bad = 1 - y[o]
+        rec = {q: bad[:int(round(q * len(y)))].sum() / bad.sum() for q in (0.2, 0.35, 0.5)}
+        print(f"поле+вне: листов {len(y)}, с ошибкой {e_all:.1%}; нижние 20% — с ошибкой {e_low:.1%} (×{e_low / e_all:.2f}); "
+              f"проверка первых 20 / 35 / 50% списка находит {rec[0.2]:.0%} / {rec[0.35]:.0%} / {rec[0.5]:.0%} листов с ошибкой")
+        print(f"сорт A: листов {len(ya)}, с ошибкой {ea_all:.1%}; нижние 20% — {ea_low:.1%} (×{ea_low / ea_all:.2f})")
+        ok = e_low / e_all >= 1.6 and ea_low / ea_all >= 1.3
+        print(f"★ КРИТЕРИЙ §6.397: ×{e_low / e_all:.2f} ≥ 1.6 и сорт A ×{ea_low / ea_all:.2f} ≥ 1.3 → {'СПИСОК К FINAL' if ok else '⛔'}")
+        if ok:
+            Xall = np.array([r[2] for r in rows_s], float); yall = np.array([r[3] for r in rows_s])
+            m_all = mk().fit(Xall, yall)
+            fin = Path(a.order)
+            names = sorted({q.name for q in ARCH.glob("*/wlg/*.nlgx")})
+            G = {}
+            with ProcessPoolExecutor(a.workers) as ex:
+                for s, r in ex.map(feats, [(str(fin), s) for s in names], chunksize=8):
+                    if r is not None:
+                        G[s] = r
+            L = sorted(((float(m_all.predict_proba(np.array([[G[s]["sheet"][k] for k in SK]], float))[0, 1]), s, G[s]["sheet"]["n"])
+                        for s in G))
+            outp = fin.parent / "ПОРЯДОК_ПРОВЕРКИ.tsv"
+            with open(outp, "w", encoding="utf-8") as fh:
+                fh.write("№\tлист\tскважина\tкривых\tоценка «все кривые верны»\n")
+                for i, (p, s, n) in enumerate(L, 1):
+                    fh.write(f"{i}\t{s}\t{well.get(s, '')}\t{n}\t{p:.3f}\n")
+            print(f"записано {outp}: {len(L)} листов (из {len(names)})")
         return
     res = {}
     for lvl, R, cov, base_name in (("лист", rows_s, 0.35, "одна кривая на листе"), ("кривая", rows_c, 0.50, "одна кривая на треке")):
