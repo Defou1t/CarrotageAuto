@@ -1134,7 +1134,7 @@ def emit(sheet, traces, out, stem, rgb=None, frame_nlgx=None, mnemonics_path=Non
         _scp = getattr(_cvc, "sheet_check", "") or ""
         if _scp:
             from . import sheet_check as _SC
-            _SC.check_pass(_scp, out, stem)
+            _SC.check_pass(_scp, out, stem, curve_spec=getattr(_cvc, "sheet_check_curve", "") or "")
     return res
 
 

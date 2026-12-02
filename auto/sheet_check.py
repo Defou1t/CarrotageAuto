@@ -123,15 +123,29 @@ def score(spec, F):
     return float(M["model"].predict_proba(x)[0, 1])
 
 
-def check_pass(spec, out, stem):
+def score_curves(spec, F):
+    """§6.398: {имя кривой: P(кривая верна)} — модель кривых {"model", "ckeys", "keys"}"""
+    M = _load(spec) if spec else None
+    if M is None or F is None:
+        return {}
+    X = np.array([[c[k] for k in M["ckeys"]] + [F["sheet"][k] for k in M["keys"]] for c in F["curves"]], float)
+    P = M["model"].predict_proba(X)[:, 1]
+    return {c["name"]: round(float(p), 4) for c, p in zip(F["curves"], P)}
+
+
+def check_pass(spec, out, stem, curve_spec=""):
     """пишет `<stem>_check.json`; никогда не роняет отгрузку"""
     try:
         F = features_dir(out, stem)
         p = score(spec, F)
         if p is None:
             return None
-        (Path(out) / f"{stem}_check.json").write_text(json.dumps(dict(p_all_ok=round(p, 4), n=F["sheet"]["n"], model=str(spec)),
-                                                                 ensure_ascii=False), encoding="utf-8")
+        rec = dict(p_all_ok=round(p, 4), n=F["sheet"]["n"], model=str(spec))
+        pc = score_curves(curve_spec, F)
+        if pc:
+            rec["curves"] = dict(sorted(pc.items(), key=lambda kv: kv[1]))
+            rec["curve_model"] = str(curve_spec)
+        (Path(out) / f"{stem}_check.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
         return p
     except Exception:
         return None

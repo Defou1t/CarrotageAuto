@@ -537,6 +537,9 @@ class CVParams:
     #   {p_all_ok} — порядок проверки для эксперта (по возрастанию). Трассы НЕ меняются. ✅ 01.12: нижние 20% листов — 94.9% с ошибкой
     #   (×1.99), первые 50% списка находят 83% листов с ошибкой; сорт A ×1.47. Список партии — `digitizer/rnd/_check_order.py`.
     sheet_check: str = "sheet_check_v1.pkl"
+    # §6.398: оценки КРИВЫХ в `_check.json` ("curves": {имя: P(верна)}, по возрастанию) — модель кривых; "" = выкл. ✅ 03.12: нижние 20%
+    #   кривых — 78.2% неверных (×2.06), сорт A ×1.72; худшая кривая листа неверна у 76.2% против 58.8% у случайной.
+    sheet_check_curve: str = "sheet_check_curve_v1.pkl"
     rowdec_link_model: str = "link_model.pkl"     # модель перехода (`_link_train.py`) в auto/models или полный путь
     rowdec_inert_w: float = 1.0
     rowdec_inert_alpha: float = 0.3

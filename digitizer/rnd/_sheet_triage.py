@@ -63,6 +63,7 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--perms", type=int, default=0, help="только лист: N перестановок скважин по фолдам (устойчивость)")
     ap.add_argument("--save-model", default="", help="§6.397: модель на всех метках (поле+вне+сорт A) → pickle {model, keys}")
+    ap.add_argument("--curve-check", default="", help="§6.398: замер по кривым; при выполнении критерия — модель кривых в этот путь")
     ap.add_argument("--order", default="", help="§6.397: каталог FINAL — замер и список порядка проверки рядом с ним")
     a = ap.parse_args()
     well = {q.name: q.parent.parent.name for q in ARCH.glob("*/wlg/*.nlgx")}
@@ -92,7 +93,41 @@ def main():
         for c in F[s]["curves"]:
             if c["name"] in cv:
                 CK = [k for k in c if k != "name"]
-                rows_c.append((part, g, [c[k] for k in CK] + [sf[k] for k in SK], float(cv[c["name"]] == "верно"), c["occ"]))
+                rows_c.append((part, g, [c[k] for k in CK] + [sf[k] for k in SK], float(cv[c["name"]] == "верно"), c["occ"], s, CK))
+    if a.curve_check:
+        import pickle
+        mk = lambda: HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, l2_regularization=1.0,
+                                                    random_state=0)
+        CK = rows_c[0][6]
+        tr = [r for r in rows_c if r[0] != "сорт A"]; te = [r for r in rows_c if r[0] == "сорт A"]
+        X = np.array([r[2] for r in tr], float); y = np.array([r[3] for r in tr]); g = np.array([r[1] for r in tr])
+        oof = np.zeros(len(y))
+        for f_tr, f_te in GroupKFold(5).split(X, y, g):
+            oof[f_te] = mk().fit(X[f_tr], y[f_tr]).predict_proba(X[f_te])[:, 1]
+        low = np.argsort(oof)[:int(round(0.2 * len(y)))]
+        e, el = 1 - y.mean(), 1 - y[low].mean()
+        Xa = np.array([r[2] for r in te], float); ya = np.array([r[3] for r in te]); sa = mk().fit(X, y).predict_proba(Xa)[:, 1]
+        lowa = np.argsort(sa)[:int(round(0.2 * len(ya)))]
+        ea, eal = 1 - ya.mean(), 1 - ya[lowa].mean()
+        # внутри листов: худшая по оценке кривая неверна? против случайной
+        by = collections.defaultdict(list)
+        for r, p_ in zip(tr, oof):
+            by[r[5]].append((p_, r[3]))
+        hit = rnd = 0.0; ns = 0
+        for L in by.values():
+            if len(L) >= 2 and any(v == 0 for _, v in L):
+                ns += 1; hit += float(min(L)[1] == 0); rnd += sum(1 for _, v in L if v == 0) / len(L)
+        hit, rnd = hit / max(1, ns), rnd / max(1, ns)
+        print(f"кривые поле+вне {len(y)}: неверных {e:.1%}; нижние 20% — {el:.1%} (×{el / e:.2f}); сорт A {len(ya)}: {ea:.1%} → {eal:.1%} (×{eal / ea:.2f})")
+        print(f"листов с ≥ 2 кривыми и ошибкой {ns}: худшая по оценке кривая неверна у {hit:.1%}, случайная — {rnd:.1%} (+{(hit - rnd) * 100:.1f} п. п.)")
+        ok = el / e >= 1.6 and eal / ea >= 1.3 and hit - rnd >= 0.15
+        print(f"★ КРИТЕРИЙ §6.398: ×{el / e:.2f} ≥ 1.6, сорт A ×{eal / ea:.2f} ≥ 1.3, +{(hit - rnd) * 100:.1f} ≥ 15 п. п. → {'В _check.json' if ok else '⛔'}")
+        if ok:
+            Xall = np.array([r[2] for r in rows_c], float); yall = np.array([r[3] for r in rows_c])
+            pickle.dump(dict(model=mk().fit(Xall, yall), ckeys=CK, keys=SK, n=len(yall), src=f"pop 24.11 / {a.mode}"),
+                        open(a.curve_check, "wb"))
+            print(f"модель кривых → {a.curve_check} ({len(yall)} кривых)")
+        return
     if a.save_model:
         import pickle
         Xall = np.array([r[2] for r in rows_s], float); yall = np.array([r[3] for r in rows_s])

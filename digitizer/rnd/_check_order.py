@@ -1,8 +1,9 @@
-r"""§6.397 — порядок проверки партии для эксперта: каталог выдачи (по листу — подкаталог) → ПОРЯДОК_ПРОВЕРКИ.tsv рядом с ним.
+r"""§6.397 / §6.398 — порядок проверки партии для эксперта: каталог выдачи (по листу — подкаталог) → ПОРЯДОК_ПРОВЕРКИ.tsv рядом с ним.
 
-  _check_order.py OUT_DIR [--model sheet_check_v1.pkl] [--workers 6] [--tsv путь]
+  _check_order.py OUT_DIR [--model sheet_check_v1.pkl] [--curve-model sheet_check_curve_v1.pkl] [--workers 6] [--tsv путь]
 
-Оценка листа — `<stem>_check.json` (пишет прод, `cv.sheet_check`); где его нет — считается тем же модулем `auto/sheet_check`.
+Оценка листа и кривых — `<stem>_check.json` (пишет прод, `cv.sheet_check` / `cv.sheet_check_curve`); где его нет — считается тем же
+модулем `auto/sheet_check`. Колонка «смотреть первой» — кривая листа с наименьшей оценкой (§6.398).
 """
 import sys, json, argparse
 from pathlib import Path
@@ -13,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 
 def one(args):
-    d, model = args
+    d, model, cmodel = args
     from auto import sheet_check as SC
     nl = next(iter(sorted(d.glob("*_auto.nlgx"))), None)
     if nl is None:
@@ -23,10 +24,11 @@ def one(args):
     try:
         if cj.is_file():
             q = json.loads(cj.read_text(encoding="utf-8"))
-            return d.name, stem, q["p_all_ok"], q.get("n", "")
+            if q.get("curves") or not cmodel:
+                return d.name, stem, q["p_all_ok"], q.get("n", ""), q.get("curves") or {}
         F = SC.features_dir(d, stem)
         p = SC.score(model, F)
-        return (d.name, stem, p, F["sheet"]["n"]) if p is not None else None
+        return (d.name, stem, p, F["sheet"]["n"], SC.score_curves(cmodel, F)) if p is not None else None
     except Exception:
         return None
 
@@ -35,19 +37,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--model", default="sheet_check_v1.pkl")
+    ap.add_argument("--curve-model", default="sheet_check_curve_v1.pkl")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--tsv", default="")
     a = ap.parse_args()
     root = Path(a.out)
     dirs = sorted(p for p in root.iterdir() if p.is_dir())
     with ProcessPoolExecutor(a.workers) as ex:
-        R = [r for r in ex.map(one, [(d, a.model) for d in dirs], chunksize=8) if r]
+        R = [r for r in ex.map(one, [(d, a.model, a.curve_model) for d in dirs], chunksize=8) if r]
     R.sort(key=lambda r: r[2])
     tsv = Path(a.tsv) if a.tsv else root.parent / "ПОРЯДОК_ПРОВЕРКИ.tsv"
     with open(tsv, "w", encoding="utf-8") as fh:
-        fh.write("№\tкаталог\tлист\tкривых\tоценка «все кривые верны»\n")
-        for i, (d, s, p, n) in enumerate(R, 1):
-            fh.write(f"{i}\t{d}\t{s}\t{n}\t{p:.3f}\n")
+        fh.write("№\tкаталог\tлист\tкривых\tоценка «все кривые верны»\tсмотреть первой (оценка кривой)\n")
+        for i, (d, s, p, n, pc) in enumerate(R, 1):
+            w = min(pc.items(), key=lambda kv: kv[1]) if pc else None
+            fh.write(f"{i}\t{d}\t{s}\t{n}\t{p:.3f}\t{(w[0] + f' ({w[1]:.2f})') if w else ''}\n")
     print(f"листов {len(R)} из {len(dirs)} → {tsv}")
 
 
