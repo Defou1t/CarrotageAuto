@@ -21,6 +21,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 import numpy as np
 from extract_nlgx import extract, NULL, depth_of
+import _truth_fixes as _TF
 from _multi_replica_probe import dense
 from auto import meta as M
 import decode_levels as DL
@@ -136,6 +137,7 @@ def eval_sets():
 
 def curves(src, got):
     mt = extract(str(src)); mw = extract(str(got))
+    _TF.apply(mt, src)                          # ★ 16.12: поправки эталона по проверке заказчика (`_truth_fixes.py`)
     gts = {c["name"]: dense(c) for c in mt["curves"]
            if M.mnem_root(c["name"]) != "DA" and sum(1 for x in c["xs"] if x != NULL) >= 50}
     wr = {c["name"]: dense(c) for c in mw["curves"] if M.mnem_root(c["name"]) != "DA"}

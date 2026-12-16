@@ -25,6 +25,7 @@ sys.path.insert(0, r"F:\nds\Auto\digitizer\rnd")
 from pathlib import Path
 import numpy as np
 from extract_nlgx import extract, NULL
+import _truth_fixes as _TF
 from _multi_replica_probe import dense
 from auto import meta as M
 
@@ -192,6 +193,7 @@ def count(mode):
             skipped += 1; continue
         src = SRC[nm]
         _mt = extract(str(src)); _mw = extract(str(got))
+        _TF.apply(_mt, src)                     # ★ 16.12: поправки эталона по проверке заказчика (`_truth_fixes.py`)
         gts = {c["name"]: dense(c) for c in _mt["curves"]
                if M.mnem_root(c["name"]) != "DA" and sum(1 for x in c["xs"] if x != NULL) >= 50}
         wr = {c["name"]: dense(c) for c in _mw["curves"]
