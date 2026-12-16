@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--max-hours", type=float, default=5.5)
     ap.add_argument("--no-las", action="store_true")
+    ap.add_argument("--knob", action="append", default=[], help="§6.407: ручка cfg.cv `имя=значение` (стенд A/B путём отгрузки)")
     a = ap.parse_args()
     from dataset_build import find_image
     from auto.config import Config
@@ -51,6 +52,9 @@ def main():
                 fh.write(f"{n.name}\t0\tнет скана\t0\n")
             continue
         cfg = Config(); cfg.out = d; d.mkdir(parents=True, exist_ok=True)
+        for kv in a.knob:
+            k, v = kv.split("=", 1); old = getattr(cfg.cv, k)
+            setattr(cfg.cv, k, type(old)(v) if not isinstance(old, bool) else v.lower() in ("1", "true", "yes"))
         t = time.time(); st = "ок"
         try:
             with contextlib.redirect_stdout(io.StringIO()):

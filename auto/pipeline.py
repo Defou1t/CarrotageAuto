@@ -26,6 +26,26 @@ from . import emit as emit_mod
 from .config import Config
 
 
+def extend_line_spans(sheet, frac):
+    """§6.407: по треку — если общий размах его линий не покрывает сверху (снизу) больше `frac` высоты рамки, у всех линий
+    трека верх (низ) → верх (низ) рамки; ведение (прод-путь по линии, декодер — по min/max линий трека) идёт по всей рамке."""
+    top, bot = int(sheet.frame.top_y), int(sheet.frame.bottom_y)
+    fh = max(1, bot - top)
+    by = {}
+    for L in sheet.lines:
+        by.setdefault(L.track_index, []).append(L)
+    for ti, LL in by.items():
+        y0 = min(L.y0 for L in LL); y1 = max(L.y1 for L in LL)
+        up, dn = (y0 - top) / fh > frac, (bot - y1) / fh > frac
+        for L in LL:
+            if up:
+                L.y0 = top
+            if dn:
+                L.y1 = bot
+        if up or dn:
+            sheet.diag.setdefault("span_frame", []).append((ti, y0, y1, top, bot))
+
+
 def run(image_path, frame_nlgx=None, cfg=None, read_ruler=False, las=False,
         prob_npy=None, stages=False):
     cfg = cfg or Config()
@@ -47,6 +67,9 @@ def run(image_path, frame_nlgx=None, cfg=None, read_ruler=False, las=False,
     if read_ruler:
         scales_mod.count_levels(rgb, sheet, cfg)
     confidence_mod.classify(sheet)
+    _lsf = float(getattr(cfg.cv, "line_span_frame", 0.0) or 0.0)
+    if _lsf > 0:                                    # §6.407: размах линий трека — до рамки, если детектор его обрезал
+        extend_line_spans(sheet, _lsf)
     # ★ §6.204: число слотов раскладки ПО ТРЕКУ — до ведения, чтобы декодер не был ограничен
     # числом линий U1. Считается тем же `emit._slot_track`, что и сама раскладка, по тем же
     # кривым шаблона (без DA — как в пуловых дампах). Без шаблона считать не по чему — ручка
