@@ -78,6 +78,9 @@ def _overlay(rgb, sheet, traces, out, stem):
 
 # ---------- nlgx: инъекция в лёгкую рамку ----------
 
+SLOT_TRACK_STRICT = False      # §6.409: ставит `pipeline.run` из `cv.slot_track_strict` (и `emit`, если вызван напрямую)
+
+
 def _slot_track(model, curve, frame):
     """Какому треку (индекс) принадлежит слот кривой — по x его scale-семейства vs колонки U0.
 
@@ -102,6 +105,10 @@ def _slot_track(model, curve, frame):
     if not xs or not frame.tracks:
         return 0
     sx = float(np.median(xs))
+    if SLOT_TRACK_STRICT:                       # §6.409: допуск ±20 перекрывает соседний трек — сперва строгое попадание
+        for t in frame.tracks:
+            if t.x_left <= sx <= t.x_right:
+                return t.index
     for t in frame.tracks:
         if t.x_left - 20 <= sx <= t.x_right + 20:
             return t.index

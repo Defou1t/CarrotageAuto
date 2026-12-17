@@ -74,6 +74,7 @@ def run(image_path, frame_nlgx=None, cfg=None, read_ruler=False, las=False,
     # числом линий U1. Считается тем же `emit._slot_track`, что и сама раскладка, по тем же
     # кривым шаблона (без DA — как в пуловых дампах). Без шаблона считать не по чему — ручка
     # молча не действует (`sheet.k_slots` остаётся пустым, `rowdec` ведёт по линиям U1).
+    emit_mod.SLOT_TRACK_STRICT = bool(getattr(cfg.cv, "slot_track_strict", False))     # §6.409
     sheet.k_slots = {}
     if getattr(cfg.cv, "rowdec_k_slots", False) and frame_nlgx:
         from extract_nlgx import extract as _extract
