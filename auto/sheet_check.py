@@ -39,9 +39,11 @@ def features(nlgx, pick, det):
     T = {t.get("track", 0): t for t in pick.get("tracks", [])}
     da = m.get("depth_axis") or {}
     span = abs(float(da.get("bottom_y") or 0) - float(da.get("top_y") or 0)) or 1.0
-    C = []
+    C, empty = [], []
     for c in m["curves"]:
         nn = sum(1 for x in c["xs"] if x != NULL)
+        if nn < EMPTY_NN and not c["name"].startswith("DA"):
+            empty.append(c["name"])              # 18.12: пустые — и вне слотов `pick.json`
         if (trk and c["name"] not in trk) or (not trk and nn < 50):
             continue
         xd = _dense(c)
@@ -88,7 +90,7 @@ def features(nlgx, pick, det):
               src_dec=float(np.mean(A("src_dec"))), agree_med_max=max(A("t_agree_med")), agree_frac_min=min(A("t_agree_frac")),
               len_ratio_min=min(A("t_len_ratio")), spread_max=max(A("t_spread")), ndiff_max=max(A("t_ndiff")),
               ndet=len(det), det_pmin=min([x.get("p", 1.0) for x in det] or [1.0]))
-    return dict(sheet=sf, curves=curves)
+    return dict(sheet=sf, curves=curves, empty=empty)
 
 
 def features_dir(out, stem):
@@ -115,10 +117,19 @@ def _load(spec):
     return _CACHE[spec]
 
 
+EMPTY_NN = 50          # 18.12: кривая выдачи с < 50 точками — пустая, заведомо неверна (FINAL: 25 таких на 13 листах, места 435 / 980 / 2016)
+
+
+def empty_curves(F):
+    return sorted(set((F or {}).get("empty", [])) | {c["name"] for c in (F or {}).get("curves", []) if c["nn"] < EMPTY_NN})
+
+
 def score(spec, F):
     M = _load(spec)
     if M is None or F is None:
         return None
+    if empty_curves(F):
+        return 0.0
     x = np.array([[F["sheet"][k] for k in M["keys"]]], float)
     return float(M["model"].predict_proba(x)[0, 1])
 
@@ -130,7 +141,7 @@ def score_curves(spec, F):
         return {}
     X = np.array([[c[k] for k in M["ckeys"]] + [F["sheet"][k] for k in M["keys"]] for c in F["curves"]], float)
     P = M["model"].predict_proba(X)[:, 1]
-    return {c["name"]: round(float(p), 4) for c, p in zip(F["curves"], P)}
+    return {c["name"]: (0.0 if c["nn"] < EMPTY_NN else round(float(p), 4)) for c, p in zip(F["curves"], P)}
 
 
 def check_pass(spec, out, stem, curve_spec=""):

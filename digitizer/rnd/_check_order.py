@@ -22,13 +22,16 @@ def one(args):
     stem = nl.name[:-len("_auto.nlgx")]
     cj = d / f"{stem}_check.json"
     try:
+        F = SC.features_dir(d, stem)
+        emp = SC.empty_curves(F)                 # 18.12: пустая кривая — оценка 0 и листу, и кривой (и поверх старого _check.json)
         if cj.is_file():
             q = json.loads(cj.read_text(encoding="utf-8"))
             if q.get("curves") or not cmodel:
-                return d.name, stem, q["p_all_ok"], q.get("n", ""), q.get("curves") or {}
-        F = SC.features_dir(d, stem)
+                pc = dict(q.get("curves") or {}); pc.update({n: 0.0 for n in emp})
+                return d.name, stem, (0.0 if emp else q["p_all_ok"]), q.get("n", ""), pc
         p = SC.score(model, F)
-        return (d.name, stem, p, F["sheet"]["n"], SC.score_curves(cmodel, F)) if p is not None else None
+        pc = SC.score_curves(cmodel, F); pc.update({n: 0.0 for n in emp})
+        return (d.name, stem, p, F["sheet"]["n"], pc) if p is not None else None
     except Exception:
         return None
 
