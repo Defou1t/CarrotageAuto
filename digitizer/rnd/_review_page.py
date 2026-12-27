@@ -6,7 +6,7 @@ r"""_review_page.py — набор для проверки ТОЛЬКО НАШИ
   sheets/NN/*.jpg, NN.js — плитки скана и линии. Страница открывается двойным щелчком, сервер не нужен.
 Эталона в наборе нет: каждая кривая сверяется с ним, при совпадении > 50% строк сборка падает.
 
-  _review_page.py --check F:/nds/output/check_2026-12-20/check.json --out F:/nds/output/review_2026-12-27
+  _review_page.py --check F:/nds/output/check_2026-12-20/check.json --out F:/nds/output/review_2026-12-27 [--src F:/nds/output/taskS/rp_lvl/NSE29]
 """
 import sys, argparse, json, shutil, os
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--check", default=r"F:/nds/output/check_2026-12-20/check.json")
     ap.add_argument("--out", default=r"F:/nds/output/review_2026-12-27")
     ap.add_argument("--only", default="", help="номера через запятую — для пробы")
+    ap.add_argument("--src", default="", help="каталог другой выдачи (например taskS/rp_lvl/NSE29): те же листы, её линии вместо FINAL")
     a = ap.parse_args()
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
@@ -78,6 +79,11 @@ def main():
         index.append([tag, src.stem])
         if only and tag not in only:
             continue
+        if a.src:
+            from _segpath_var import sheet_dir
+            fin = next(iter(sorted((Path(a.src) / sheet_dir(src)).glob("*_auto.nlgx"))), None)
+            if fin is None:
+                print(f"  {tag} {src.stem}: в {a.src} листа нет — пропуск"); index.pop(); continue
         ours, gt = extract(str(fin)), {c["name"]: dict(points(c)) for c in extract(str(src))["curves"]}
         img = find_image(src)
         p = (ours.get("img_path") or "").encode("cp1252", "replace").decode("cp1251", "replace")
