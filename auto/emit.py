@@ -480,6 +480,40 @@ def _line_choice_pass(spec, model, mapping, traces, get_gray, get_rgb, sheet_nam
     return info_.get("pairs", [])                       # §6.361: пары, раздвинутые `line_choice._nodup`
 
 
+def _joint_pass(spec, seg_spec, model, traces, get_rgb, frame, frame_nlgx):
+    """§6.411: пути совместного ведения (`auto/joint_trace.py`) — в конец `traces.extra`: кандидаты выбора трассы и объездов.
+    Возвращает новый список, прежний не меняет. Сбой — без новых кандидатов, лист не теряется."""
+    from . import joint_trace as JT, line_choice as LC
+    path, seg = JT.resolve(spec, frame_nlgx), LC.seg_resolve(seg_spec, frame_nlgx)
+    rgb = get_rgb() if path and seg and frame is not None else None
+    if rgb is None:
+        LC._announce(f"⚠ совместное ведение ({spec}) НЕ включено: нет весов, сети туши или скана")
+        return traces
+    try:
+        import decode_levels as DL
+        rs = getattr(frame, "row_shift", None)
+        if rs is not None:
+            from . import frame as FR
+            rgb = FR.apply_row_shift(rgb, rs)
+        fam = {}
+        for c in model.get("curves", []):
+            fam.setdefault(c["name"], []).append((c, DL.build_family(model, c)))
+        slots = [(n, c["top_y"], c["n_rows"], (min(min(s["x_left"], s["x_right"]) for s in f), max(max(s["x_left"], s["x_right"]) for s in f)))
+                 for n, v in fam.items() if meta_mod.mnem_root(n) != "DA" for c, f in v if f]
+        lines = [L for L, _ in list(traces or []) + list(getattr(traces, "alt", None) or [])]
+        new = JT.candidates(rgb, slots, frame, lines, path, seg,
+                            lambda names: [v for n in names for _, f in fam.get(n, []) for s in f for v in (s["x_left"], s["x_right"])])
+    except Exception as e:
+        LC._announce(f"⚠ совместное ведение: {type(e).__name__}: {e} — без новых кандидатов")
+        return traces
+    if new:
+        from .trace2d import _WithAlt
+        t2 = _WithAlt(traces or []); t2.__dict__.update(getattr(traces, "__dict__", {}))      # копия: в повторе список один на все режимы
+        t2.extra = list(getattr(traces, "extra", None) or []) + new
+        return t2
+    return traces
+
+
 def _header_swap_pass(spec, model, mapping, get_rgb, sheet_name, out, stem):
     """§6.386: обмен имён по цвету шапки (`auto/header_swap.py`; цвет имени — облачное чтение шапки, кэш JSON по листу).
     Меняет `mapping` на месте; обмены — в `<stem>_hdrswap.json`."""
@@ -1014,6 +1048,9 @@ def emit_into_frame(traces, frame_nlgx, frame, out, stem, mnemonics_path,
     #   на стенде. Стенд: поле +24 (25 / 1), сорт A +8.
     _lcp = getattr(_cvp0, "line_choice", "") or ""
     _lcpairs = []
+    _jsp = getattr(_cvp0, "joint_trace", "") or ""
+    if _lcp and _jsp:                                    # §6.411: пути совместного ведения — кандидатами
+        traces = _joint_pass(_jsp, getattr(_cvp0, "joint_seg", "") or "", model, traces, _get_rgb, frame, frame_nlgx)
     if _lcp:
         _lcpairs = _line_choice_pass(_lcp, model, mapping, traces, _get_gray, _get_rgb, Path(frame_nlgx).name, out, stem,
                           seg_spec=getattr(_cvp0, "line_choice_seg", "") or "", frame=frame, frame_nlgx=frame_nlgx,

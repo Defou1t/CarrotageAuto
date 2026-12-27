@@ -1,0 +1,512 @@
+r"""joint_trace.py — СОВМЕСТНОЕ ВЕДЕНИЕ K ЛИНИЙ ТРЕКА ПО КУСКАМ ТУШИ (27.12, §6.411).
+
+Прежние пути брались жадно по одному (Витерби по строкам): занятые пики исключались, и следующая линия прыгала на чужую. Здесь трек решается
+целиком: карта сети туши (`ink_seg`) → отрезки туши в строках → куски от слияния до разделения (`tracklets`); связи «кусок → кусок» с вероятностью
+(`links`, градиентный бустинг); K путей сразу — поток минимальной стоимости (`flow`), K = число слотов трека; на слияниях линию узнают ПО ВИДУ —
+один «отпечаток» на линию сверху донизу (`identify`: 9 ручных чисел + 64 числа своей сети `Net`); затем каждая линия перепроводится по одной
+(`reroute`). Прыжок без туши невозможен по построению.
+
+`candidates()` отдаёт пути как (Line, {строка: x}) — новые кандидаты выбора трассы (`traces.extra`, последними; уверенность — в `Line.joint`).
+Веса — один файл на фолд: {net, kind, link: (модель связи, веса метрики, модель местного перехода), opt}; torch и sklearn грузятся лениво.
+⚠ Стенд (`digitizer/rnd/_rg_*.py`) считает этими же функциями; менять — вместе с пересчётом путей.
+"""
+import copy
+import heapq
+import json
+import pickle
+from itertools import permutations
+from pathlib import Path
+import numpy as np
+
+SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
+OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3)
+NF = 31                                                                                    # признаков у связи (до разностей отпечатков)
+_CK = {}
+
+
+# ---------------------------------------------------------------- куски
+def mask_of(P, thr=THR):
+    import cv2
+    M = (cv2.GaussianBlur(P, (3, 3), 0) >= int(round(thr * 255))).astype(np.uint8)
+    return cv2.morphologyEx(M, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+
+
+def runs(M):
+    D = np.diff(np.pad(M, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+    ys, xa = np.nonzero(D == 1); xb = np.nonzero(D == -1)[1] - 1; ok = (xb - xa) >= 1
+    return ys[ok].astype(np.int64), xa[ok].astype(np.int64), xb[ok].astype(np.int64)
+
+
+def _links(ys, xa, xb, H):
+    """пары (i, j): отрезки соседних строк, перекрывающиеся с учётом диагонали"""
+    st = np.searchsorted(ys, np.arange(H + 1)).tolist(); A, B = xa.tolist(), xb.tolist(); I, J = [], []
+    for r in range(H - 1):
+        i, i1, j, j1 = st[r], st[r + 1], st[r + 1], st[r + 2]
+        while i < i1 and j < j1:
+            if A[j] <= B[i] + 1 and B[j] >= A[i] - 1:
+                I.append(i); J.append(j)
+            if B[i] < B[j]:
+                i += 1
+            else:
+                j += 1
+    return np.array(I, np.int64), np.array(J, np.int64)
+
+
+def tracklets(P, thr=THR):
+    """→ (T, arcs): T — dict(y0, y1, c, w, a, b) в координатах карты, arcs — [(i, j)]: i кончается, j начинается сразу под ним.
+    Шпоры ≤ SPUR строк без продолжения (рваный край линии) выброшены, мелкие дырки в туши закрыты."""
+    H = P.shape[0]; ys, xa, xb = runs(mask_of(P, thr)); ti = tj = np.zeros(0, int); n = 0
+    for it in range(3):
+        n = len(ys); I, J = _links(ys, xa, xb, H); ns, npd = np.bincount(I, minlength=n), np.bincount(J, minlength=n)
+        ok = (ns[I] == 1) & (npd[J] == 1); nxt = np.full(n, -1); nxt[I[ok]] = J[ok]; head = np.ones(n, bool); head[J[ok]] = False
+        tid = np.full(n, -1); hs = np.flatnonzero(head)
+        for t, h in enumerate(hs.tolist()):
+            k = h
+            while k >= 0:
+                tid[k] = t; k = nxt[k]
+        ln = np.bincount(tid, minlength=len(hs)); io = np.zeros(len(hs), int); oo = np.zeros(len(hs), int)
+        ti, tj = tid[I[~ok]], tid[J[~ok]]; np.add.at(oo, ti, 1); np.add.at(io, tj, 1)
+        spur = (ln <= SPUR) & ((io == 0) | (oo == 0))
+        if it == 2 or not spur.any():
+            break
+        keep = ~spur[tid]; ys, xa, xb = ys[keep], xa[keep], xb[keep]
+    if not n:
+        return [], []
+    order = np.lexsort((ys, tid)); cut = np.flatnonzero(np.diff(tid[order])) + 1
+    T = [dict(y0=int(ys[g[0]]), y1=int(ys[g[-1]]), a=xa[g], b=xb[g], c=(xa[g] + xb[g]) / 2.0, w=(xb[g] - xa[g] + 1)) for g in np.split(order, cut)]
+    return T, sorted({(int(p), int(q)) for p, q in zip(ti, tj)})
+
+
+# ---------------------------------------------------------------- вид куска и связи
+def style(t, P, rgb, tail, n=250):
+    """стиль куска у конца (tail) или у начала: x, наклоны, ширина, цвет, шероховатость"""
+    c = t["c"]; L = len(c); s = slice(max(0, L - n), L) if tail else slice(0, min(L, n)); cc, yy = c[s], np.arange(t["y0"], t["y1"] + 1)[s]
+    e = (lambda m: (np.polyfit(np.arange(m), (c[-m:] if tail else c[:m]), 1)[0] if m > 1 else 0.0))
+    ci = np.clip(np.round(cc).astype(int), 0, P.shape[1] - 1); col = np.median(rgb[yy, ci], 0)
+    d2 = np.abs(np.diff(cc, 2)) if len(cc) > 2 else np.zeros(1); d1 = np.abs(np.diff(cc)) if len(cc) > 1 else np.zeros(1)
+    return dict(x=float(np.median(c[-3:] if tail else c[:3])), s=float(e(min(L, 6))), sl=float(e(min(L, 30))), w=float(np.median(t["w"][s])), col=col,
+                rough=float(d2.mean()), amp=float(d1.mean()), p=float(P[yy, ci].mean() / 255))
+
+
+def vec(T, rgb):
+    """ручной отпечаток куска: средний цвет всей ширины линии (3) и его разброс (3), ширина, шероховатость, размах"""
+    if not T:
+        return np.zeros((0, 9), np.float32)
+    n = np.array([len(t["c"]) for t in T]); a, b = np.concatenate([t["a"] for t in T]), np.concatenate([t["b"] for t in T])
+    y = np.concatenate([np.arange(t["y0"], t["y1"] + 1) for t in T]); w = b - a + 1; e = np.cumsum(w); s = e - w
+    X = rgb[np.repeat(y, w), np.repeat(a - s, w) + np.arange(e[-1])].astype(np.float32); cut = np.concatenate([[0], np.cumsum(n)[:-1]]); c0 = s[cut]
+    N = np.add.reduceat(w, cut)[:, None]; m = np.add.reduceat(X, c0, axis=0) / N; q = np.add.reduceat(X ** 2, c0, axis=0) / N
+    r = np.array([[t["w"].mean(), np.log((np.abs(np.diff(t["c"], 2)).mean() if len(t["c"]) > 2 else 0) + .1),
+                   np.log((np.abs(np.diff(t["c"])).mean() if len(t["c"]) > 1 else 0) + .1)] for t in T])
+    return np.concatenate([m, np.sqrt(np.maximum(q - m ** 2, 0)), r], 1).astype(np.float32)
+
+
+def links(P, rgb, ED, K):
+    """карта и скан трека → куски (≥ MINL строк), связи IJ с признаками F; ED — края шкал слотов (там бывает перенос линии)"""
+    import cv2
+    P5 = cv2.dilate(P, np.ones((5, 5), np.uint8)).astype(np.float32) / 255; g0 = rgb.min(2)
+    sm = cv2.resize(g0, None, fx=1 / 8, fy=1 / 8, interpolation=cv2.INTER_AREA); pap = cv2.resize(cv2.medianBlur(sm, 21), (g0.shape[1], g0.shape[0]))
+    D5 = cv2.dilate(cv2.subtract(pap, g0), np.ones((3, 3), np.uint8)).astype(np.float32); u = np.linspace(0, 1, 32)
+
+    def bridge(ya, xa, yc, xc):
+        """след туши вдоль прямого мостика: карта сети и сам скан — среднее и нижние 20%"""
+        yy = np.clip(np.round(ya + (yc[:, None] - ya) * u).astype(int), 0, P.shape[0] - 1)
+        xx = np.clip(np.round(xa + (xc[:, None] - xa) * u).astype(int), 0, P.shape[1] - 1)
+        p_, d_ = np.sort(P5[yy, xx], 1), np.sort(D5[yy, xx], 1); return p_.mean(1), p_[:, 6], d_.mean(1), d_[:, 6]
+    T, arcs = tracklets(P); keep = [i for i, t in enumerate(T) if len(t["c"]) >= MINL]; new = {i: k for k, i in enumerate(keep)}; nxt = {}
+    for i, j in arcs:
+        nxt.setdefault(i, []).append(j)
+    touch = set()                                                                          # касания через короткие куски продолжаются насквозь
+    for i in keep:
+        st, seen = list(nxt.get(i, [])), set()
+        while st:
+            j = st.pop()
+            if j in seen:
+                continue
+            seen.add(j)
+            if j in new:
+                touch.add((new[i], new[j]))
+            else:
+                st += nxt.get(j, [])
+    T = [T[i] for i in keep]; N = len(T); E = [style(t, P, rgb, True) for t in T]; B = [style(t, P, rgb, False) for t in T]
+    Y0, Y1 = np.array([t["y0"] for t in T], int), np.array([t["y1"] for t in T], int); XS = np.array([b["x"] for b in B]); L = Y1 - Y0 + 1
+    order = np.argsort(Y0); ys = Y0[order]; F, IJ = [], []; ed = lambda x: float(np.abs(ED - x).min()); cl = lambda s: np.clip(s, -40, 40)
+    for i in range(N):
+        e = E[i]; lo, hi = np.searchsorted(ys, Y1[i] - 8), np.searchsorted(ys, Y1[i] + REACH, "right"); C = order[lo:hi]
+        C = C[(Y1[C] > Y1[i] + 2) & (Y0[C] > Y0[i])]; tc = np.array([(i, int(j)) in touch for j in C], bool)
+        if not len(C):
+            continue
+        dy = Y0[C] - Y1[i]; dyp = np.maximum(dy, 0); dx = XS[C] - e["x"]; bs, bl = np.array([B[j]["s"] for j in C]), np.array([B[j]["sl"] for j in C])
+        ea, ec, eal, ecl = np.abs(dx - cl(e["s"]) * dyp), np.abs(dx - cl(bs) * dyp), np.abs(dx - cl(e["sl"]) * dyp), np.abs(dx - cl(bl) * dyp)
+        geo = np.minimum.reduce([ea, ec, eal, ecl, np.abs(dx)]) + .15 * np.abs(dy); g = np.where(tc, geo * .3, geo)
+        w = (np.abs(dx) > 100) & (np.abs(dy) <= 60) & ((np.array([ed(XS[j]) for j in C]) < 30) | (ed(e["x"]) < 30))
+        sel = set(np.argsort(g)[:8][np.sort(g)[:8] < 80].tolist()) | set(np.flatnonzero(tc).tolist())
+        wi = np.flatnonzero(w); sel |= set(wi[np.argsort(np.abs(dy[wi]))[:4]].tolist())
+        bp, bq, bd, bdq = bridge(Y1[i], e["x"], Y0[C], XS[C]); sd = np.sign(dx) * np.sign(e["s"]) + np.sign(dx) * np.sign(bs)
+        sp = np.abs(dy) / 60 + np.abs(dx) / 400 - 3 * bp - .5 * sd; fl = np.flatnonzero((np.abs(dx) > 30) & (np.abs(dx) < 1500))
+        sel |= set(fl[np.argsort(sp[fl])[:8]].tolist())
+        for r, q in enumerate(sorted(sel, key=lambda q: g[q])):
+            j = int(C[q]); b = B[j]; IJ.append((i, j))
+            F.append([dy[q], abs(dx[q]), tc[q], ea[q], ec[q], eal[q], ecl[q], abs(e["s"] - b["s"]), abs(e["w"] - b["w"]), np.log((e["w"] + 1) / (b["w"] + 1)),
+                      np.abs(e["col"] - b["col"]).max(), abs(e["col"].mean() - b["col"].mean()), abs(np.log((e["rough"] + .1) / (b["rough"] + .1))),
+                      abs(np.log((e["amp"] + .1) / (b["amp"] + .1))), e["p"], b["p"], min(L[i], 500), min(L[j], 500), min(ed(e["x"]), 200), min(ed(b["x"]), 200),
+                      w[q], r, 0, len(sel), K, bp[q], bq[q], bd[q], bdq[q], sd[q], abs(dx[q]) / max(1.0, abs(dy[q]))])
+    IJ = np.array(IJ, int).reshape(-1, 2); F = np.array(F, float).reshape(-1, NF)
+    if len(IJ):                                                                            # ранг среди предшественников куска j
+        g2 = np.minimum.reduce([F[:, 3], F[:, 4], F[:, 1]]) + .15 * np.abs(F[:, 0])
+        for j in np.unique(IJ[:, 1]):
+            q = np.flatnonzero(IJ[:, 1] == j); F[q[np.argsort(g2[q])], 22] = np.arange(len(q))
+    return dict(k=K, H=P.shape[0], T=T, E=E, B=B, IJ=IJ, F=F, V=vec(T, rgb))
+
+
+def link_x(r):
+    """признаки связи: ход и след туши + вид (разности ручных отпечатков, расстояние по сети)"""
+    if not len(r["IJ"]):
+        return np.zeros((0, r["F"].shape[1] + 10))
+    i, j = r["IJ"].T; d = np.abs(r["V"][i] - r["V"][j]); q = ((r["Q"][i] - r["Q"][j]) ** 2).sum(1)
+    return np.concatenate([r["F"], d, q[:, None]], 1)
+
+
+def loc_feats(r, i, j):
+    """признаки местного перехода «кусок до слияния → кусок после»: ход + вид"""
+    e, b = r["E"][i], r["B"][j]; dy = max(r["T"][j]["y0"] - r["T"][i]["y1"], 0); dx = b["x"] - e["x"]; c = lambda s: np.clip(s, -40, 40); u, v = r["V"][i], r["V"][j]
+    return [min(abs(dx - c(e["s"]) * dy), abs(dx - c(b["s"]) * dy), abs(dx)), abs(dx), abs(dx - c(e["sl"]) * dy), abs(e["s"] - b["s"]), abs(e["sl"] - b["sl"]), dy,
+            float(np.linalg.norm(u[:3] - v[:3])), float(np.abs(u[:3] - v[:3]).max()), float(abs((u[0] - u[2]) - (v[0] - v[2]))), float(np.linalg.norm(u[3:6] - v[3:6])),
+            abs(u[6] - v[6]), abs(u[7] - v[7]), abs(u[8] - v[8]), min(len(r["T"][i]["c"]), 300), min(len(r["T"][j]["c"]), 300), float(((r["Q"][i] - r["Q"][j]) ** 2).sum())]
+
+
+# ---------------------------------------------------------------- отпечаток сетью
+def build_net(kind="resnet34", d=64, pre=False):
+    """ResNet-34 (веса ImageNet, timm, Apache-2.0) + пирамида до шага 2 px; признаки усредняются вдоль куска линии → d чисел"""
+    import timm
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    class Net(nn.Module):
+        def __init__(s):
+            super().__init__()
+            nm = {"resnet34": "resnet34.a1_in1k", "scratch": "resnet34.a1_in1k", "convnext": "convnext_tiny.fb_in22k_ft_in1k"}[kind]
+            s.kind = kind; s.b = timm.create_model(nm, pretrained=pre and kind != "scratch", features_only=True, out_indices=(0, 1, 2) if kind == "convnext" else (0, 1, 2, 3))
+            ch = s.b.feature_info.channels(); s.st = nn.Conv2d(3, 32, 3, 2, 1) if kind == "convnext" else None; ch = ([32] if s.st else []) + ch
+            s.l = nn.ModuleList([nn.Conv2d(c, 96, 1) for c in ch]); s.o = nn.Sequential(nn.Conv2d(96, 96, 3, 1, 1), nn.GELU(), nn.Conv2d(96, 96, 1))
+            s.h = nn.Sequential(nn.Linear(192, 192), nn.GELU(), nn.Linear(192, d))
+            s.register_buffer("m", torch.tensor([.485, .456, .406]).view(1, 3, 1, 1)); s.register_buffer("v", torch.tensor([.229, .224, .225]).view(1, 3, 1, 1))
+
+        def dense(s, x):
+            x = (x - s.m) / s.v; f = s.b(x); f = ([s.st(x)] if s.st else []) + list(f); y = s.l[-1](f[-1])
+            for k in range(len(f) - 2, -1, -1):
+                y = F.interpolate(y, size=f[k].shape[-2:], mode="bilinear", align_corners=False) + s.l[k](f[k])
+            return s.o(y)
+
+        def pool(s, D, W):
+            """D: b×c×h×w, W: b×p×h×w — веса кусков; → b×p×d (среднее и разброс вдоль куска → проекция)"""
+            w = W.flatten(2); w = w / (w.sum(-1, keepdim=True) + 1e-6); f = D.flatten(2); m = torch.einsum("bcn,bpn->bpc", f, w); q = torch.einsum("bcn,bpn->bpc", f ** 2, w)
+            return F.normalize(s.h(torch.cat([m, (q - m ** 2).clamp_min(1e-6).sqrt()], -1)), dim=-1)
+    return Net()
+
+
+def embed(net, rgb, T, tile=1024, mg=64):
+    """отпечаток каждого куска трека целиком: признаки сети по полосам, среднее и разброс по всем точкам куска → N×64"""
+    import torch
+    import torch.nn.functional as F
+    H, W = rgb.shape[:2]; N = len(T); dv = next(net.parameters()).device; S1 = torch.zeros(N + 1, 96, device=dv); S2 = torch.zeros(N + 1, 96, device=dv); C = torch.zeros(N + 1, device=dv)
+    Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); W2 = (W + 31) // 32 * 32
+    with torch.no_grad():
+        for y in range(0, H, tile):
+            u, v = max(0, y - mg), min(H, y + tile + mg); h2 = (v - u + 31) // 32 * 32; X = np.full((h2, W2, 3), 255, np.uint8); X[:v - u, :W] = rgb[u:v]; M = np.zeros((h2, W2), np.int32); hi = min(y + tile, H)
+            for i in np.flatnonzero((Y1 >= y) & (Y0 < hi)):
+                t = T[i]
+                for k in range(max(0, y - t["y0"]), min(len(t["c"]), hi - t["y0"])):
+                    M[t["y0"] + k - u, t["a"][k]:t["b"][k] + 1] = i + 1
+            if not M.any():
+                continue
+            with torch.autocast(dv.type, torch.float16 if dv.type == "cuda" else torch.bfloat16):
+                D = net.dense(torch.from_numpy(X).to(dv)[None].permute(0, 3, 1, 2).float().div_(255).to(memory_format=torch.channels_last))[0]
+            D = D.float().flatten(1).T; m = torch.from_numpy(M).to(dv).long()
+            for dy in (0, 1):
+                for dx in (0, 1):
+                    q = m[dy::2, dx::2].reshape(-1); z = q > 0; q = q[z]; f = D[z]; S1.index_add_(0, q, f); S2.index_add_(0, q, f ** 2); C.index_add_(0, q, torch.ones_like(q, dtype=torch.float32))
+        n = C.clamp_min(1)[:, None]; m = S1 / n; e = F.normalize(net.h(torch.cat([m, (S2 / n - m ** 2).clamp_min(1e-6).sqrt()], -1)), dim=-1)
+    return e[1:].cpu().numpy().astype(np.float32)
+
+
+# ---------------------------------------------------------------- решатель
+def flow(r, p, lam, restart):
+    """→ (связи с потоком [(i, j, m)], N): j = −1 — конец, i = −1 — начало; узлы ≥ N — «разрыв» по строкам (дорогой)"""
+    from scipy.optimize import linprog
+    from scipy.sparse import coo_matrix
+    T, IJ, K = r["T"], r["IJ"], r["k"]; N = len(T); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); L = Y1 - Y0 + 1
+    nb = r["H"] // BIN + 2; hub = lambda b: N + b; M = N + nb; src, dst, c, ub = [], [], [], []
+    add = lambda i, j, w, u: (src.append(i), dst.append(j), c.append(w), ub.append(u))
+    for (i, j), q in zip(IJ, p):
+        add(int(i), int(j), lam * -np.log(np.clip(q, 1e-4, 1)), K)
+    for i in range(N):
+        add(i, hub(int(-(-Y1[i] // BIN))), lam * restart, K); add(hub(int(Y0[i] // BIN)), i, 0.0, K); add(-1, i, 0.0, K); add(i, -1, 0.0, K)
+    for b in range(nb - 1):
+        add(hub(b), hub(b + 1), 0.0, K)
+    src, dst, c, ub = map(np.array, (src, dst, c, ub)); A = len(src); pbar = np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])])
+    n1 = A + np.arange(N); n2 = A + N + np.arange(N); cost = np.concatenate([c, -L * pbar, .02 * L]); up = np.concatenate([ub, np.ones(N), np.full(N, K)]); ro, co, va = [], [], []
+    inn = np.flatnonzero(dst >= 0); ou = np.flatnonzero(src >= 0)
+    ro += [dst[inn], M + src[ou]]; co += [inn, ou]; va += [np.ones(len(inn)), np.ones(len(ou))]             # вход(i) − f(i) = 0; выход(i) − f(i) = 0
+    for v in (n1, n2):
+        ro += [np.arange(N), M + np.arange(N)]; co += [v, v]; va += [-np.ones(N), -np.ones(N)]
+    hb = np.arange(N, M); io = np.isin(dst, hb); oo = np.isin(src, hb)                                      # у «разрыва»: вход − выход = 0
+    ro_h = np.concatenate([dst[io], src[oo]]); co_h = np.concatenate([np.flatnonzero(io), np.flatnonzero(oo)]); va_h = np.concatenate([np.ones(io.sum()), -np.ones(oo.sum())])
+    RO, CO, VA = np.concatenate(ro), np.concatenate(co), np.concatenate(va); kp = ~((RO >= N) & (RO < M)) & ~(RO >= M + N); RO, CO, VA = RO[kp], CO[kp], VA[kp]
+    RO = np.concatenate([RO, ro_h, np.full((src == -1).sum(), 2 * M)]); CO = np.concatenate([CO, co_h, np.flatnonzero(src == -1)]); VA = np.concatenate([VA, va_h, np.ones((src == -1).sum())])
+    b = np.zeros(2 * M + 1); b[2 * M] = K; use = np.unique(RO); mp = np.full(2 * M + 1, -1); mp[use] = np.arange(len(use))
+    R = linprog(cost, A_eq=coo_matrix((VA, (mp[RO], CO)), shape=(len(use), len(cost))).tocsr(), b_eq=b[use], bounds=np.stack([np.zeros(len(cost)), up], 1), method="highs")
+    f = np.round(R.x[:A]).astype(int); s = np.flatnonzero(f > 0)
+    return [(int(src[q]), int(dst[q]), int(f[q])) for q in s], N
+
+
+def chains(r, fl, N):
+    """поток → цепочки (по одной единице) и узлы-слияния: (C — списки кусков, ev — [(ключ, узел, входы, выходы)], K)"""
+    T = r["T"]; out, st = {}, []
+    for i, j, m in fl:
+        if i == -1:
+            st += [j] * m
+        else:
+            out.setdefault(i, []).extend([j] * m)
+    key = lambda v: (T[v]["y0"], 1) if v < N else ((v - N) * BIN, 0); C, ev, at = [], [], {}
+    for j in st:
+        C.append([]); at.setdefault(j, []).append(len(C) - 1)
+    hp = [(key(j), j) for j in at]; heapq.heapify(hp); done = set()
+    while hp:
+        _, v = heapq.heappop(hp)
+        if v in done or v not in at:
+            continue
+        done.add(v); ks = at.pop(v); go = out.get(v, [])
+        if len(ks) == 1:
+            if v < N:
+                C[ks[0]].append(v)
+            if go and go[0] >= 0:
+                at.setdefault(go[0], []).append(ks[0]); heapq.heappush(hp, (key(go[0]), go[0]))
+            continue
+        new = []
+        for j in go:                                                                       # слияние: у каждого выхода — новая цепочка
+            C.append([]); new.append(len(C) - 1)
+            if j >= 0:
+                at.setdefault(j, []).append(len(C) - 1); heapq.heappush(hp, (key(j), j))
+        ev.append((key(v), v, ks, new))
+    return C, ev, len(st)
+
+
+def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, cap=400.0):
+    """сквозное опознание: у каждой из K линий один отпечаток сверху донизу (EM: отпечатки ↔ разметка цепочек; разметка — лучевой поиск по
+    перестановкам меток на слияниях). sim: E — отпечатки кусков, L — строки, T — температура; loc([(вход, выход)]) → цены местных переходов.
+    → K путей (списки кусков; общий кусок входит в каждый путь, прошедший через него)"""
+    from scipy.optimize import linear_sum_assignment as lsa
+    C, ev, K = chains(r, fl, N); E, LN = sim["E"], sim["L"]; nC = len(C)
+    if K <= 1 or not ev:
+        P = [list(C[k]) for k in range(K)]
+        for _, v, ks, new in ev:
+            for a, b in zip(ks, new):
+                P[a] += ([v] if v < N else []) + C[b]
+        return P
+    w = np.array([sum(LN[v] for v in c) for c in C]); we = np.minimum(w, cap) / sim["T"]
+    F = np.stack([(np.sum([E[v] * LN[v] for v in c], 0) / max(w[k], 1e-6)) if c else np.zeros(E.shape[1]) for k, c in enumerate(C)])
+    want = sorted({(C[x][-1], C[y][0]) for _, _, ks, new in ev for x in ks for y in new if C[x] and C[y]}); lv = dict(zip(want, loc(want))) if want else {}
+    lc = [np.array([[lv[(C[x][-1], C[y][0])] if C[x] and C[y] else 1.0 for y in new] for x in ks]) for _, _, ks, new in ev]
+
+    def decode(MU):
+        D = we[:, None] * ((F[:, None] - MU[None]) ** 2).sum(-1); ini = list(range(K)); r0 = D[ini]; S = []      # цепочка × метка
+        if K <= 5:
+            for p in permutations(range(K)):
+                S.append((float(sum(r0[a, p[a]] for a in range(K))), p))
+        else:
+            _, p = lsa(r0); S = [(float(sum(r0[a, p[a]] for a in range(K))), tuple(p))]
+            for a in range(K):
+                for b in range(a + 1, K):
+                    q = list(p); q[a], q[b] = q[b], q[a]; S.append((float(sum(r0[x, q[x]] for x in range(K))), tuple(q)))
+        S = sorted(S)[:beam]; B = [(c, {k: p[k] for k in range(K)}, None) for c, p in S]; hist = []
+        for (_, v, ks, new), M in zip(ev, lc):
+            nb = {}; m = len(ks); PM = list(permutations(range(m))) if m <= 4 else None
+            for h, (c, act, _) in enumerate(B):
+                lab = [act[x] for x in ks]; base = {x: l for x, l in act.items() if x not in ks}
+                if PM is None:
+                    q = M + D[np.ix_(new, lab)].T; _, z = lsa(q); cand = [tuple(z)]
+                else:
+                    cand = PM
+                for z in cand:
+                    s = c + sum(M[a, z[a]] + D[new[z[a]], lab[a]] for a in range(m)); g = dict(base); g.update({new[z[a]]: lab[a] for a in range(m)}); k = tuple(sorted(g.items()))
+                    if k not in nb or s < nb[k][0]:
+                        nb[k] = (s, g, (h, z))
+            nx = sorted(nb.values(), key=lambda t: t[0])[:beam]; hist.append(nx); B = nx
+        z = 0; Z = []
+        for t in range(len(ev) - 1, -1, -1):                                                # обратный ход
+            h, p = hist[t][z][2]; Z.append(p); z = h
+        return B[0][0], S[z][1], Z[::-1]
+
+    def spread(lab0, Z):
+        lab = np.full(nC, -1); lab[:K] = lab0; P = {l: [] for l in range(K)}
+        for k in range(K):
+            P[lab0[k]] += C[k]
+        for (_, v, ks, new), p in zip(ev, Z):
+            for a, x in enumerate(ks):
+                y = new[p[a]]; lab[y] = lab[x]; P[lab[x]] += ([v] if v < N else []) + C[y]
+        return lab, P
+    rng = np.random.default_rng(0); best = None; big = np.flatnonzero(w >= np.quantile(w[w > 0], .3)) if (w > 0).any() else np.arange(nC)
+    for sd in range(seeds):
+        if sd == 0:                                                                        # начало 1: только местные переходы
+            c, l0, Z = decode(np.zeros((K, F.shape[1])))
+        else:                                                                              # остальные: k-средних++ по цепочкам
+            q = [int(rng.choice(big, p=w[big] / w[big].sum()))]
+            for _ in range(K - 1):
+                d = np.min([((F[big] - F[x]) ** 2).sum(-1) for x in q], 0) * np.minimum(w[big], cap) + 1e-9; q.append(int(rng.choice(big, p=d / d.sum())))
+            c, l0, Z = decode(F[q].copy())
+        prev = None
+        for _ in range(iters):
+            lab, _ = spread(l0, Z)
+            MU = np.stack([np.average(F[lab == l], axis=0, weights=np.minimum(w[lab == l], cap) + 1e-6) if (lab == l).any() else F.mean(0) for l in range(K)]); c, l0, Z = decode(MU)
+            if prev is not None and abs(prev - c) < 1e-6:
+                break
+            prev = c
+        if best is None or c < best[0]:
+            best = (c, l0, Z)
+    _, P = spread(best[1], best[2])
+    return [P[l] for l in range(K)]
+
+
+def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02):
+    """поочерёдное перепроведение: линия снимается и ведётся заново лучшим путём по графу кусков (динамика по DAG): награда — строки туши плюс
+    сходство с её отпечатком против отпечатков остальных; кусок, занятый другой линией, награды не даёт (слияние разрешено, выгоды нет)"""
+    T, E, L = r["T"], sim["E"], sim["L"]; N, K = len(T), len(P); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T])
+    od = np.argsort(Y0, kind="stable"); oe = np.argsort(Y1, kind="stable"); w = np.minimum(L, cap) / sim["T"]
+    ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); inl = [[] for _ in range(N)]
+    for (i, j), c in zip(r["IJ"], lam * -np.log(np.clip(q, 1e-4, 1))):
+        inl[int(j)].append((int(i), float(c)))
+    P = [list(x) for x in P]
+    for _ in range(sweeps):
+        use = np.zeros(N, int); ch = False
+        for x in P:
+            use[x] += 1
+        MU = np.full((K, E.shape[1]), np.nan)
+        for l, x in enumerate(P):
+            v = [i for i in x if use[i] == 1 and L[i] >= 10] or list(x)
+            if v:
+                MU[l] = np.average(E[v], axis=0, weights=np.minimum(L[v], cap))
+        D = np.stack([((E - m) ** 2).sum(1) if not np.isnan(m).any() else np.full(N, 9.) for m in MU], 1)
+        for l in np.argsort([ink[x].sum() if x else 0 for x in P]):
+            use[P[l]] -= 1; ot = np.delete(D, l, 1); id_ = (ot.min(1) - D[:, l]) if K > 1 else np.zeros(N)
+            R = np.where(use > 0, -share * L, ink + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.empty(N); bk = np.full(N, -1); best, bi, z = 0.0, -1, 0
+            for i in od.tolist():
+                while z < N and Y1[oe[z]] < Y0[i]:                                          # лучший путь, законченный выше (через разрыв)
+                    k = oe[z]; z += 1
+                    if S[k] > best:
+                        best, bi = S[k], k
+                s, b = 0.0, -1
+                if bi >= 0 and best - lam * restart > s:
+                    s, b = best - lam * restart, bi
+                for j, c in inl[i]:
+                    if S[j] - c > s and Y0[j] < Y0[i]:
+                        s, b = S[j] - c, j
+                S[i] = s + R[i]; bk[i] = b
+            i = int(np.argmax(S)); x = []
+            while i >= 0:
+                x.append(int(i)); i = bk[i]
+            x = x[::-1]; ch |= x != P[l]; P[l] = x; use[x] += 1
+        if not ch:
+            break
+    return P
+
+
+def coords(r, path, shared):
+    """путь → {строка листа: x}; внутри общего куска линия идёт от места входа к месту выхода"""
+    T, y0, x0 = r["T"], r["y0"], r["x0"]; out = {}
+    for q, v in enumerate(path):
+        t = T[v]; c = t["c"]; n = len(c)
+        if shared.get(v, 1) > 1:
+            xa = T[path[q - 1]]["c"][-1] if q else c[0]; xb = T[path[q + 1]]["c"][0] if q + 1 < len(path) else c[-1]
+            if n <= 12:
+                c = np.clip(np.linspace(xa, xb, n), t["a"], t["b"])
+            else:
+                w0, w1 = max(1, t["b"][0] - t["a"][0]), max(1, t["b"][-1] - t["a"][-1])
+                c = t["a"] + np.linspace(np.clip((xa - t["a"][0]) / w0, 0, 1), np.clip((xb - t["a"][-1]) / w1, 0, 1), n) * (t["b"] - t["a"])
+        for k in range(n):
+            if t["y0"] + k + y0 not in out:
+                out[t["y0"] + k + y0] = float(c[k]) + x0
+    return out
+
+
+def confidence(r, P, p, w, chg):
+    """по каждому пути: чем ему верить — тушь, разрывы, общие куски, цена связей, запас отпечатка до ближайшей чужой линии"""
+    T = r["T"]; N = len(T); L = np.array([len(t["c"]) for t in T], float); use = np.zeros(N, int); E = np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1)
+    lk = {(int(i), int(j)): float(c) for (i, j), c in zip(r["IJ"], p)}
+    for x in P:
+        use[x] += 1
+    MU = []
+    for x in P:
+        v = [i for i in x if use[i] == 1 and L[i] >= 10] or list(x); MU.append(np.average(E[v], axis=0, weights=np.minimum(L[v], 400)) if v else np.zeros(E.shape[1]))
+    MU = np.stack(MU) if MU else np.zeros((0, E.shape[1])); out = []; nan = float("nan")
+    for l, x in enumerate(P):
+        if not x:
+            out.append(None); continue
+        x = np.array(x); d = ((E[x][:, None] - MU[None]) ** 2).sum(-1); ow = d[:, l]; ot = np.delete(d, l, 1).min(1) if len(P) > 1 else np.full(len(x), np.nan); wt = L[x]
+        rows = max(1, T[x[-1]]["y1"] - T[x[0]]["y0"] + 1); q = np.array([lk.get((int(i), int(j)), 0.0) for i, j in zip(x, x[1:])]); od = np.argsort(ot - ow); cw = np.cumsum(wt[od]) / wt.sum()
+        c = ((MU[l] - np.delete(MU, l, 0)) ** 2).sum(1).min() if len(P) > 1 else nan
+        out.append(dict(k=len(P), ink=float(wt.sum() / rows), span=float(rows / r["H"]), shared=float(wt[use[x] > 1].sum() / wt.sum()), pieces=float(1000 * len(x) / rows),
+                        lc=float(np.mean(-np.log(np.clip(q, 1e-4, 1)))) if len(q) else 0.0, low=float(1000 * np.sum(q < .5) / rows), idm=float(np.average(ot - ow, weights=wt)) if len(P) > 1 else nan,
+                        idq=float((ot - ow)[od][min(len(od) - 1, np.searchsorted(cw, .1))]) if len(P) > 1 else nan, neg=float(wt[(ot - ow) < 0].sum() / wt.sum()) if len(P) > 1 else nan,
+                        ids=float(np.average(ow, weights=wt)), cen=float(c), chg=chg[l]))
+    return out
+
+
+def solve(r, mods, opt=OPT):
+    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] — до K путей"""
+    from .line_choice import dense_tr
+    if not len(r["T"]) or not len(r["IJ"]):
+        return []
+    m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; fl, N = flow(r, p, opt["lam"], opt["restart"]); L = np.array([len(t["c"]) for t in r["T"]], float)
+    loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=opt["temp"])
+    P0 = identify(r, fl, N, sm, loc); P = reroute(r, P0, p, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
+    chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
+    for q in P:
+        for v in q:
+            sh[v] = sh.get(v, 0) + 1
+    C = confidence(r, P, p, w, chg)
+    return [(dense_tr(c), z) for c, z in ((coords(r, q, sh), z) for q, z in zip(P, C)) if len(c) >= 50]
+
+
+# ---------------------------------------------------------------- вход из прода
+def resolve(spec, frame_nlgx=None):
+    """файл весов: имя в auto/models, путь или «oof:<каталог>» — фолд скважины (`folds.json`; незнакомая — all.pt)"""
+    from .line_choice import seg_resolve
+    q = seg_resolve(spec, frame_nlgx)
+    return q if q and Path(q).is_file() else None
+
+
+def load(path):
+    import torch
+    if path not in _CK:
+        ck = torch.load(path, map_location="cpu", weights_only=False); net = build_net(ck["kind"]); net.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in ck["net"].items()})
+        _CK[path] = (net.to("cuda" if torch.cuda.is_available() and torch.cuda.device_count() else "cpu").eval(), pickle.loads(ck["link"]), dict(OPT, **(ck.get("opt") or {})))
+    return _CK[path]
+
+
+def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
+    """rgb — скан в системе трасс (выпрямленный, если у рамки есть сдвиг строк); slots — [(имя, top_y, n_rows, (x лево, x право))]; lines — Line ведения
+    (новые копируются с линии того же трека); edges_of(имена) → края шкал слотов, x листа. → [(Line с .joint, {строка: x})]"""
+    from . import ink_seg as IS
+    if not slots or not lines:
+        return []
+    net, mods, opt = load(path); H, W = rgb.shape[:2]; tr = {t.index: (float(t.x_left), float(t.x_right)) for t in frame.tracks}; by, out = {}, []
+    if not tr:
+        return []
+    for s in slots:
+        by.setdefault(max(tr, key=lambda t: min(s[3][1], tr[t][1]) - max(s[3][0], tr[t][0])), []).append(s)
+    for t in sorted(by):
+        sl = by[t]; y0 = max(0, min(s[1] for s in sl) - 8); y1 = min(H, max(s[1] + s[2] for s in sl) + 8); x0 = max(0, int(tr[t][0]) - PAD); x1 = min(W, int(tr[t][1]) + PAD)
+        if y1 - y0 < 64 or x1 - x0 < 64:
+            continue
+        P = IS.prob_map(rgb, y0, y1, x0, x1, seg_path); P = ((P[0] if P.ndim == 3 else P) * 255).astype(np.uint8); sub = rgb[y0:y0 + P.shape[0], x0:x0 + P.shape[1]]
+        ED = np.array(sorted({float(v) - x0 for v in edges_of({s[0] for s in sl}) if v is not None} or {24.0, P.shape[1] - 24.0})); r = links(P, sub, ED, len(sl)); r.update(y0=y0, x0=x0)
+        if not r["T"]:
+            continue
+        r["Q"] = embed(net, sub, r["T"])
+        for d, c in solve(r, mods, opt):
+            ys = np.fromiter(d.keys(), np.int64, len(d)); xs = np.fromiter(d.values(), np.float64, len(d)); L = copy.copy(next((b for b in lines if b.track_index == t), lines[0]))
+            L.track_index = t; L.x_center = float(np.median(xs)); L.x_lo, L.x_hi = float(xs.min()), float(xs.max()); L.y0, L.y1 = int(ys[0]), int(ys[-1]); L.row_cov = float(c["ink"]); L.joint = dict(c)
+            out.append((L, d))
+    return out
