@@ -138,6 +138,10 @@ def _scan(job):
                 if not (-.1 <= u[1] <= 1.1): continue
                 ov = max(0, min(CS[k]["y1"], s["top_y"] + span - 1) - max(CS[k]["y0"], s["top_y"]) + 1) / span
                 s["cands"].append(dict(k=k, u=u.tolist(), cover=ov, here=used.get(k) == s["name"], elsewhere=(k in used and used[k] != s["name"]), lab=honest_d(d, TR[j], g, tg) if g else None))
+            for z in s["cands"]:                                                            # §6.412: метка чистоты — доля строк верного кандидата дальше 10 px от эталона
+                if g and z["lab"] and z["lab"][0]:
+                    w = OLD[z["k"]] if z["k"] < n0 else NEW[z["k"] - n0][0]; yy = np.array([y for y in w if y in g], int)[::3]
+                    if len(yy): z["ext"] = float((tg.query(np.stack([yy, [w[int(y)] for y in yy]], 1).astype(float), distance_upper_bound=11.0)[0] > 10).mean())
         from auto.line_choice import joint_features
         jo = dict(enumerate(joint_features(OLD + [d for d, _, _ in NEW], [None] * n0 + [cf for _, _, cf in NEW], [(ys, xs, cf) for _, ys, xs, cf in P])))
         rec["segnew"] = {n0 + j: v for j, v in enumerate(SG)}; np.savez_compressed(ALL / "tpatch" / name / (h + ".tmp.npz"), k=np.arange(n0, n0 + len(X)), X=np.stack(X) if X else np.zeros((0, 8, 2, 40, 40), np.uint8), sheet=sh); (ALL / "tpatch" / name / (h + ".tmp.npz")).replace(ALL / "tpatch" / name / (h + ".npz"))
