@@ -139,7 +139,12 @@ JOINT = ["k", "ink", "span", "shared", "pieces", "lc", "low", "idm", "idq", "neg
 def joint_features(denses, own, joint, step=8, tol=3.0):
     """§6.411: перекрытие каждого кандидата с путями совместного ведения листа. joint — [(строки, x, уверенность)], own — у кандидата, который сам
     такой путь, его уверенность, иначе None. → на кандидата: доля его строк ≤ tol px от лучшего и от второго пути, обратная доля, «сам — путь»,
-    затем уверенность (своя или лучшего пути) по списку JOINT."""
+    затем уверенность (своя или лучшего пути) по списку JOINT. Отдельно по каждому решению — K путей и K+1 (уверенность["set"]): 2 × 17."""
+    bl = [_joint_block(denses, [c if c is not None and c.get("set", 0) == s else None for c in own], [q for q in joint or [] if q[2].get("set", 0) == s], step, tol) for s in (0, 1)]
+    return [a + b for a, b in zip(*bl)]
+
+
+def _joint_block(denses, own, joint, step, tol):
     n = 4 + len(JOINT)
     if not joint:
         return [[np.nan] * n for _ in denses]
@@ -285,7 +290,7 @@ def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None):
                     _v = np.asarray(_v, float)[1:]; _fi = _fi_(root); _ot = np.delete(_v, _fi).max()
                     f += [float(_v[_fi]), float(_ot), float(_v[_fi] - _ot)]
             if ck.get("joint"):                           # §6.411: согласие с путями совместного ведения — последними, как в стенде
-                f += list(c.get("joint") or [np.nan] * (4 + len(JOINT)))
+                f += list(c.get("joint") or [np.nan] * (2 * (4 + len(JOINT))))
             ROWS.append((si, r["k"], f, r["here"], r["elsewhere"]))
     if not ROWS:
         return {}

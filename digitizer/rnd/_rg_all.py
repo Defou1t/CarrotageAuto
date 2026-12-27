@@ -245,17 +245,19 @@ def solve_track(job):
         if (emb, k) not in MODS: MODS[emb, k] = pickle.load(open(ALL / "models" / f"{emb}_{k}.pkl", "rb"))
         m, w, h = MODS[emb, k]; r = rec_of(stem, emb); res = dict(sheet=r["sheet"], track=r["track"], k=r["k"], set=r["set"], slots=r["slots"], paths=[], conf=[], hon=[])
         if len(r["T"]) and len(r["IJ"]):
-            p = m.predict_proba(link_x(r))[:, 1]; fl, N = flow(r, p, a["lam"], a["restart"]); L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=a["temp"])
-            P0 = identify(r, fl, N, sm, loc); P = reroute(r, P0, p, sm, a["lam"], a["restart"], eta=a["eta"], sweeps=a["sweeps"]); chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]; sh = {}
-            for q in P:
-                for v in q: sh[v] = sh.get(v, 0) + 1
-            C = confidence(r, P, p, w, chg); D = [(dense_tr(c), z) for c, z in ((coords(r, q, sh), z) for q, z in zip(P, C)) if len(c) >= 50]; res["paths"] = [pack(d) for d, _ in D]; res["conf"] = [z for _, z in D]
+            p = m.predict_proba(link_x(r))[:, 1]; D = []; L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=a["temp"])
+            for st in range(a["plus"] + 1):                                                 # ровно K путей, затем K+1 (запасной — для линии, которую не цифруют)
+                rk = dict(r, k=r["k"] + st); fl, N = flow(rk, p, a["lam"], a["restart"]); P0 = identify(rk, fl, N, sm, loc); P = reroute(rk, P0, p, sm, a["lam"], a["restart"], eta=a["eta"], sweeps=a["sweeps"]); chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]; sh = {}
+                for q in P:
+                    for v in q: sh[v] = sh.get(v, 0) + 1
+                D += [(dense_tr(c), dict(z, set=st)) for c, z in ((coords(rk, q, sh), z) for q, z in zip(P, confidence(rk, P, p, w, chg)) if q) if len(c) >= 50]
+            res["paths"] = [pack(d) for d, _ in D]; res["conf"] = [z for _, z in D]
             G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"]}; TR = [_tree(d) for d, _ in D]
             for s in r["slots"]:
                 g = G.get(s["name"])
                 if not s["truth"] or not g or len(g) < 50: continue
                 tg = _tree(g); res["hon"].append((s["name"], bool(s["had"]), bool(s["out"]), [bool(honest_d(d, t, g, tg)[0]) for (d, _), t in zip(D, TR)]))
-        pickle.dump(res, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); return stem, [(h_[1], h_[2], any(h_[3])) for h_ in res["hon"]], res["set"], time.time() - t0
+        pickle.dump(res, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); k0 = [c["set"] == 0 for c in res["conf"]]; return stem, [(h_[1], h_[2], any(x and y for x, y in zip(h_[3], k0)), any(h_[3])) for h_ in res["hon"]], res["set"], time.time() - t0
     except Exception as e:
         return stem, f"{type(e).__name__}: {e}", "", time.time() - t0
 
@@ -263,7 +265,7 @@ def solve_track(job):
 def cmd_solve(a):
     from multiprocessing import Pool
     F = fold_of(); W = json.loads((ALL / "wells.json").read_text(encoding="utf-8")); a.out = a.out or a.name; d = ALL / "paths" / a.out; d.mkdir(parents=True, exist_ok=True); T0 = time.time(); hA = {l.strip() for l in (TS / "holdoutA_sheets.txt").read_text(encoding="utf-8").splitlines()}
-    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(lam=a.lam, restart=a.restart, temp=a.temp, eta=a.eta, sweeps=a.sweeps, out=a.out); R = []; n = 0
+    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(lam=a.lam, restart=a.restart, temp=a.temp, eta=a.eta, sweeps=a.sweeps, out=a.out, plus=a.plus); R = []; n = 0
     if a.limit: fs = [fs[int(i)] for i in np.linspace(0, len(fs) - 1, a.limit)]
     print(f"треков к решению {len(fs)}")
     with Pool(a.procs) as p:
@@ -272,12 +274,12 @@ def cmd_solve(a):
             if isinstance(x, str): print("  ПРОПУСК", s[:50], x[:140])
             else: R += x
             if n % 100 == 0: print(f"  {n} / {len(fs)}, {time.time() - T0:.0f} с")
-    A = np.array(R, bool).reshape(-1, 3)
-    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}")
+    A = np.array(R, bool).reshape(-1, 4)
+    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}; вместе с K+1 — {A[m, 3].sum()} = {A[m, 3].mean() if m.any() else 0:.1%}")
     print(f"треков {n}, {time.time() - T0:.0f} с\n=== RGSOLVE DONE ===")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["maps", "feats", "embed", "models", "solve"]); ap.add_argument("--shard", default="0/1"); ap.add_argument("--procs", type=int, default=6); ap.add_argument("--name", default="rn34"); ap.add_argument("--per", type=int, default=110); ap.add_argument("--rev", action="store_true"); ap.add_argument("--links", type=int, default=12000); ap.add_argument("--out", default=""); ap.add_argument("--lam", type=float, default=5.0)
-    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=15.0); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
+    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=15.0); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--plus", type=int, default=1); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
     {"maps": cmd_maps, "feats": cmd_feats, "embed": cmd_embed, "models": cmd_models, "solve": cmd_solve}[a.cmd](a)

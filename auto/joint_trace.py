@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
-OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3)
+OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3, plus=1)                    # plus: ещё решения с K+1 … K+plus путями (линий на бумаге бывает больше, чем слотов)
 NF = 31                                                                                    # признаков у связи (до разностей отпечатков)
 _CK = {}
 
@@ -454,19 +454,20 @@ def confidence(r, P, p, w, chg):
 
 
 def solve(r, mods, opt=OPT):
-    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] — до K путей"""
+    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] — до K путей, затем решение с K+1 (уверенность["set"] = 1)"""
     from .line_choice import dense_tr
     if not len(r["T"]) or not len(r["IJ"]):
         return []
-    m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; fl, N = flow(r, p, opt["lam"], opt["restart"]); L = np.array([len(t["c"]) for t in r["T"]], float)
+    m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; L = np.array([len(t["c"]) for t in r["T"]], float); out = []
     loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=opt["temp"])
-    P0 = identify(r, fl, N, sm, loc); P = reroute(r, P0, p, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
-    chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
-    for q in P:
-        for v in q:
-            sh[v] = sh.get(v, 0) + 1
-    C = confidence(r, P, p, w, chg)
-    return [(dense_tr(c), z) for c, z in ((coords(r, q, sh), z) for q, z in zip(P, C)) if len(c) >= 50]
+    for s in range(opt.get("plus", 0) + 1):
+        q = dict(r, k=r["k"] + s); fl, N = flow(q, p, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc); P = reroute(q, P0, p, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
+        chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
+        for x in P:
+            for v in x:
+                sh[v] = sh.get(v, 0) + 1
+        out += [(dense_tr(c), dict(z, set=s)) for c, z in ((coords(q, x, sh), z) for x, z in zip(P, confidence(q, P, p, w, chg)) if x) if len(c) >= 50]
+    return out
 
 
 # ---------------------------------------------------------------- вход из прода

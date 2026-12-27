@@ -226,7 +226,7 @@ for rec in RECS:
                     for j_ in (6, 7, 8, 9, 10):                     # абсолютные width, c1, c2, dark, gap
                         f[j_] = np.nan
             if a.joint:                                  # §6.411
-                f += list(rec.get("joint", {}).get(r["k"]) or [np.nan] * 17)
+                f += list(rec.get("joint", {}).get(r["k"]) or [np.nan] * 34)
             lab = None if r["lab"] is None else int(r["lab"][0])
             ROWS.append((sh, si, r["k"], f, lab, r["here"], r["elsewhere"]))
 X_ALL = np.array([r[3] for r in ROWS], float)
