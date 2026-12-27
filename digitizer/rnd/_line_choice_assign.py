@@ -57,6 +57,7 @@ ap.add_argument("--swap", action="store_true", help="§6.324: после наз�
 ap.add_argument("--cnn", default="", help="§6.325: `_trace_cnn.py` — + оценка сети «настоящая ли трасса» по кусочкам скана (вне фолда)")
 ap.add_argument("--cnnfam", default="", help="§6.327: `_trace_cnn.py --fam` — + P(семейство слота) и P(мусор) по виду трассы")
 ap.add_argument("--segfam", default="", help="§6.350: `_seg_feat.py --fam` — + сеть туши по семействам вдоль кандидата: своё семейство слота, лучшее чужое, их разность (вне фолда); несколько pkl через «;»")
+ap.add_argument("--joint", action="store_true", help="§6.411: `_rg_cands.py` — + согласие кандидата с путями совместного ведения и их уверенность (rec['joint'])")
 ap.add_argument("--segf", default="", help="§6.348: `_seg_feat.py` — + сеть туши вдоль кандидата: среднее и доля строк > 0.5 (вне фолда); несколько pkl через «;»")
 ap.add_argument("--cnnx", default="", help="§6.330: вторая оценка сети — кусочки в точках сближения с другими кандидатами (`_trace_patch.py --cross`)")
 ap.add_argument("--pairs", default="", help="§6.333: каталог `_cand_pairs.py` — при назначении кандидаты, взаимно покрывающие друг друга "
@@ -224,6 +225,8 @@ for rec in RECS:
                 if a.norm == "zonly":
                     for j_ in (6, 7, 8, 9, 10):                     # абсолютные width, c1, c2, dark, gap
                         f[j_] = np.nan
+            if a.joint:                                  # §6.411
+                f += list(rec.get("joint", {}).get(r["k"]) or [np.nan] * 17)
             lab = None if r["lab"] is None else int(r["lab"][0])
             ROWS.append((sh, si, r["k"], f, lab, r["here"], r["elsewhere"]))
 X_ALL = np.array([r[3] for r in ROWS], float)
@@ -791,7 +794,7 @@ if a.save_dir and a.feat == "stack":
     _, tau, dlt = g.split(":")
     meta = dict(kind="stack", fams=dict(FAMS), cat=CAT, nocur=NOCUR, extra=bool(a.extra), shape=bool(a.trace), tau=float(tau),
                 vfeat=bool(a.vfeat), prior=(VSC["prior"] if a.vfeat else None), cnn=bool(a.cnn),
-                segf=bool(a.segf), segfam=bool(a.segfam), delta=float(dlt))
+                segf=bool(a.segf), segfam=bool(a.segfam), joint=bool(a.joint), delta=float(dlt))
     for k, (ma, mn, m2) in MODELS.items():
         nm = "line_choice_all.pkl" if k is None else f"line_choice_f{k}.pkl"
         pickle.dump(dict(meta, m_all=ma, m_nocur=mn, m2=m2, fold=k), open(sd / nm, "wb"))

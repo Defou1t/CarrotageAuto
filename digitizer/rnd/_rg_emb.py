@@ -77,7 +77,9 @@ def weights(M, n=MP):
 def loss_of(e, own, t=.1):
     """контраст внутри трека: e — B×2MP×d"""
     B = e.shape[0]; S = torch.einsum("bid,bjd->bij", e, e) / t; v = own >= 0; eye = torch.eye(e.shape[1], device=e.device, dtype=torch.bool)[None]; al = v[:, :, None] & v[:, None] & ~eye; pos = al & (own[:, :, None] == own[:, None])
-    lp = S.float() - torch.logsumexp(S.float().masked_fill(~al, -1e4), -1, keepdim=True); hs = pos.any(-1) & (al & ~pos).any(-1) & (own < 1000)                    # чужая тушь — только противник, не опора; l = -(lp.masked_fill(~pos, 0).sum(-1) / pos.sum(-1).clamp_min(1)); return l[hs].mean() if hs.any() else e.sum() * 0
+    lp = S.float() - torch.logsumexp(S.float().masked_fill(~al, -1e4), -1, keepdim=True)
+    hs = pos.any(-1) & (al & ~pos).any(-1) & (own < 1000)                                      # чужая тушь — только противник, не опора
+    l = -(lp.masked_fill(~pos, 0).sum(-1) / pos.sum(-1).clamp_min(1)); return l[hs].mean() if hs.any() else e.sum() * 0
 
 
 def cmd_train(a):
@@ -139,12 +141,17 @@ def cmd_apply(a):
     """отпечатки кусков стенда 59 листов (карты со сканом внутри)"""
     import pickle
     from _rungraph import MAPS, OUT
-    net = load_emb(a.name); d = OUT / "emb_vec" / a.name; d.mkdir(parents=True, exist_ok=True); t0 = time.time(); n = 0
+    FO = json.loads((SEG / "folds.json").read_text(encoding="utf-8")); NN = {}; d = OUT / "emb_vec" / a.name; d.mkdir(parents=True, exist_ok=True); t0 = time.time(); n = 0
+    def net_of(w):
+        q = f"{a.name}_{FO.get(w, 0)}" if a.fold == "all" else a.name
+        if q not in NN: NN[q] = load_emb(q)
+        return NN[q]
+    rd = lambda f: (lambda r: (f, r["T"], np.load(MAPS / (f.stem + ".npz"))["rgb"], r["well"]))(pickle.load(open(f, "rb")))
     with ThreadPoolExecutor(3) as ex:                                                      # чтение и распаковка — заранее, видеокарта не ждёт диск
-        fs = sorted((OUT / a.dir).glob("*.pkl")); q = [ex.submit(lambda f: (f, pickle.load(open(f, "rb"))["T"], np.load(MAPS / (f.stem + ".npz"))["rgb"]), f) for f in fs[:4]]; k = 4
+        fs = sorted((OUT / a.dir).glob("*.pkl")); q = [ex.submit(rd, f) for f in fs[:4]]; k = 4
         while q:
-            f, T, rgb = q.pop(0).result(); np.save(d / (f.stem + ".npy"), embed(net, rgb, T)); n += len(T)
-            if k < len(fs): q.append(ex.submit(lambda f: (f, pickle.load(open(f, "rb"))["T"], np.load(MAPS / (f.stem + ".npz"))["rgb"]), fs[k])); k += 1
+            f, T, rgb, w = q.pop(0).result(); np.save(d / (f.stem + ".npy"), embed(net_of(w), rgb, T)); n += len(T)
+            if k < len(fs): q.append(ex.submit(rd, fs[k])); k += 1
     print(f"отпечатки {a.name}: кусков {n}, {time.time() - t0:.0f} с")
 
 
@@ -152,9 +159,15 @@ def cmd_eval(a):
     from _linktest import test_events, OUT as LT, SIDE
     from _trk import eval_wells
     from sklearn.metrics import roc_auc_score
-    net = load_emb(a.name); D, SH, C4 = [], [], []; t0 = time.time()
+    from _rg_events import src
+    FO = json.loads((SEG / "folds.json").read_text(encoding="utf-8")); NN = {}
+    def net_of(w):                                                                         # --fold all: сеть, не видевшая эту скважину
+        q = f"{a.name}_{FO.get(w, 0)}" if a.fold == "all" else a.name
+        if q not in NN: NN[q] = load_emb(q)
+        return NN[q]
+    D, SH, C4 = [], [], []; t0 = time.time()
     for f in test_events():
-        z = np.load(f); X, M = z["X"], np.unpackbits(z["M"], axis=-1)[..., :SIDE]
+        z = np.load(f); net = net_of(src()[str(z["sheet"])].parent.parent.name); X, M = z["X"], np.unpackbits(z["M"], axis=-1)[..., :SIDE]
         for k in range(0, len(X), 16):
             x = torch.from_numpy(X[k:k + 16]).cuda().permute(0, 3, 1, 2).float() / 255; w = F.avg_pool2d(torch.from_numpy(M[k:k + 16]).cuda().float(), 2)
             with torch.no_grad(), torch.autocast("cuda", torch.float16): d = net.dense(x)
@@ -162,7 +175,7 @@ def cmd_eval(a):
             C = torch.einsum("bid,bjd->bij", e, e); q = torch.stack([C[:, 0, 2], C[:, 1, 3], C[:, 0, 3], C[:, 1, 2]], 1).cpu().numpy(); C4.append(q); D += (q[:, 0] + q[:, 1] - q[:, 2] - q[:, 3]).tolist(); SH += [f.stem] * len(q)
     d = np.array(D); np.savez(LT / f"emb-{a.name}.npz", d=d, sheet=np.array(SH), c=np.concatenate(C4)); W = eval_wells()[0]; Y, P, A = [], [], []
     for it in load_all([f for f in sorted(CR.glob("*.npz")) if ".tmp" not in f.name and str(np.load(f)["well"]) in W]):
-        E, O = [], []
+        E, O = [], []; net = net_of(it[1])
         for k in range(len(it[2])):
             x, m, o = crop(it, k); n = len(o); ln = np.bincount(m.ravel(), minlength=n + 1)[1:n + 1]; ok = np.flatnonzero((o >= 0) & (ln >= 60))[:MP]
             if not len(ok): continue

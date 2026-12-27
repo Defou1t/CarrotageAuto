@@ -133,6 +133,32 @@ def seg_features(rgb, net, denses, step=2, fam=False):
     return out
 
 
+JOINT = ["k", "ink", "span", "shared", "pieces", "lc", "low", "idm", "idq", "neg", "ids", "cen", "chg"]
+
+
+def joint_features(denses, own, joint, step=8, tol=3.0):
+    """§6.411: перекрытие каждого кандидата с путями совместного ведения листа. joint — [(строки, x, уверенность)], own — у кандидата, который сам
+    такой путь, его уверенность, иначе None. → на кандидата: доля его строк ≤ tol px от лучшего и от второго пути, обратная доля, «сам — путь»,
+    затем уверенность (своя или лучшего пути) по списку JOINT."""
+    n = 4 + len(JOINT)
+    if not joint:
+        return [[np.nan] * n for _ in denses]
+    T = 1 + max([int(ys[-1]) for ys, _, _ in joint] + [max(d) for d in denses if d]) // step
+    Q = np.full((len(joint), T), np.nan, np.float32)
+    for i, (ys, xs, _) in enumerate(joint):
+        m = ys % step == 0; Q[i, ys[m] // step] = xs[m]
+    nq = np.maximum(1, np.isfinite(Q).sum(1)); out = []
+    for d, cf in zip(denses, own):
+        r = np.full(T, np.nan, np.float32); ys = np.array([y for y in d if y % step == 0], int)
+        if len(ys):
+            r[ys // step] = [d[int(y)] for y in ys]
+        with np.errstate(invalid="ignore"):
+            hit = np.abs(Q - r) <= tol
+        f = hit.sum(1) / max(1, np.isfinite(r).sum()); o = np.argsort(-f, kind="stable"); b = int(o[0]); src = cf if cf is not None else joint[b][2]
+        out.append([float(f[b]), float(f[o[1]]) if len(o) > 1 else 0.0, float(hit[b].sum() / nq[b]), 1.0 if cf is not None else 0.0] + [float(src[z]) for z in JOINT])
+    return out
+
+
 def available(spec):
     try:
         import sklearn                                          # noqa: F401
@@ -258,6 +284,8 @@ def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None):
                     from .ink_seg import fam_index as _fi_
                     _v = np.asarray(_v, float)[1:]; _fi = _fi_(root); _ot = np.delete(_v, _fi).max()
                     f += [float(_v[_fi]), float(_ot), float(_v[_fi] - _ot)]
+            if ck.get("joint"):                           # §6.411: согласие с путями совместного ведения — последними, как в стенде
+                f += list(c.get("joint") or [np.nan] * (4 + len(JOINT)))
             ROWS.append((si, r["k"], f, r["here"], r["elsewhere"]))
     if not ROWS:
         return {}
