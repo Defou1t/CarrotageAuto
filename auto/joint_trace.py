@@ -391,7 +391,7 @@ def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, cap=400.0):
                 y = new[p[a]]; lab[y] = lab[x]; P[lab[x]] += ([v] if v < N else []) + C[y]
         return lab, P
     rng = np.random.default_rng(0); best = None; big = np.flatnonzero(w >= np.quantile(w[w > 0], .3)) if (w > 0).any() else np.arange(nC)
-    for sd in range(seeds):
+    for sd in range(seeds if len(big) and w[big].sum() > 0 else 1):
         if sd == 0:                                                                        # начало 1: только местные переходы
             c, l0, Z = decode(np.zeros((K, F.shape[1])), sym=True)
         else:                                                                              # остальные: k-средних++ по цепочкам
@@ -505,14 +505,12 @@ def confidence(r, P, p, w, chg):
 def solve(r, mods, opt=OPT):
     """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] по решениям opt["sets"] подряд; уверенность["set"] — номер решения"""
     from .line_choice import dense_tr
-    if not len(r["T"]) or not len(r["IJ"]):
+    if not len(r["T"]):
         return []
-    m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; L = np.array([len(t["c"]) for t in r["T"]], float); out = []
+    m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1] if len(r["IJ"]) else np.zeros(0); L = np.array([len(t["c"]) for t in r["T"]], float); out = []
     loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L)
     for s, (more, over, temp) in enumerate(opt["sets"]):
         sm["T"] = temp; u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
-        if not u.any():
-            continue
         q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; fl, N = flow(q, pq, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc)
         P = reroute(q, P0, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
         chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
