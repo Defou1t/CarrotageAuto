@@ -4,7 +4,7 @@ r"""joint_trace.py — СОВМЕСТНОЕ ВЕДЕНИЕ K ЛИНИЙ ТРЕК
 целиком: карта сети туши (`ink_seg`) → отрезки туши в строках → куски от слияния до разделения (`tracklets`); связи «кусок → кусок» с вероятностью
 (`links`, градиентный бустинг); K путей сразу — поток минимальной стоимости (`flow`), K = число слотов трека; на слияниях линию узнают ПО ВИДУ —
 один «отпечаток» на линию сверху донизу (`identify`: 9 ручных чисел + 64 числа своей сети `Net`); затем каждая линия перепроводится по одной
-(`reroute`). Прыжок без туши невозможен по построению.
+(`reroute`). Прыжок без туши невозможен по построению. С `swap` (§6.412) пары линий ещё и меняются хвостами (`exchange`).
 
 `candidates()` отдаёт пути как (Line, {строка: x}) — новые кандидаты выбора трассы (`traces.extra`, последними; уверенность — в `Line.joint`).
 Веса — один файл на фолд: {net, kind, link: (модель связи, веса метрики, модель местного перехода), opt}; torch и sklearn грузятся лениво.
@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
-OPT = dict(lam=5.0, restart=60.0, eta=4.0, sweeps=3,
+OPT = dict(lam=5.0, restart=60.0, eta=4.0, sweeps=3, swap=0,                                # swap — раундов обмена хвостами (§6.412); 0 — нет
            sets=((0, 1, 15.0), (1, 1, 4.0), (0, 0, 4.0)))                                   # решения: (лишних путей сверх K, связи внахлёст разрешены, T отпечатка: меньше — больше доверия)
 NF = 35                                                                                    # признаков у связи (до разностей отпечатков)
 _CK = {}
@@ -451,6 +451,81 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
     return P
 
 
+def exchange(r, P, q, sim, lam, restart, eta, cap=400.0, rounds=3):
+    """обмен хвостами и участками у пар линий (§6.412). Перепроведение ведёт линии по одной и этого не умеет: место, на которое пора перейти, занято
+    соседкой, и две линии, перепутанные на общем разрыве, так и шли чужими до конца листа. Для пары — динамика по разрезам (состояния «как есть» /
+    «обменяны»): вид кусков против центров двух линий + цена новых соединений. Центры переоцениваются; старт — от нынешних и от двух средних по
+    всем кускам пары (если линии перепутаны пополам, нынешние центры одинаковы). → (пути, что-то изменилось)"""
+    T, E, L = r["T"], sim["E"], sim["L"]; K, N, INF = len(P), len(T), 1e9; Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); w = eta * np.minimum(L, cap) / sim["T"] / lam
+    key = r["IJ"][:, 0].astype(np.int64) * N + r["IJ"][:, 1] if len(r["IJ"]) else np.zeros(0, np.int64); o_ = np.argsort(key, kind="stable"); key = key[o_]; ck = (-np.log(np.clip(q, 1e-4, 1)) + twice(r) / lam)[o_] if len(key) else np.zeros(0)
+
+    def tr(u, v):
+        """цена соединения u → v в натах: связь, иначе разрыв; назад по строкам нельзя; −1 — линия не началась или кончилась"""
+        z = np.zeros(len(u)); g = np.flatnonzero((u >= 0) & (v >= 0))
+        if len(g):
+            k = u[g].astype(np.int64) * N + v[g]; c = np.full(len(g), INF)
+            if len(key):
+                s = np.maximum(np.minimum(np.searchsorted(key, k, "right") - 1, len(key) - 1), 0); hit = key[s] == k; c[hit] = ck[s[hit]]
+            z[g] = np.where(Y0[v[g]] > Y1[u[g]], np.minimum(c, restart), c)
+        return z
+
+    def pair(A, B):
+        n, m = len(A), len(B); A, B = np.array(A, int), np.array(B, int); sa, sb = np.isin(A, B), np.isin(B, A); ya0, ya1, yb0, yb1 = Y0[A], Y1[A], Y0[B], Y1[B]
+        ts = np.unique(np.concatenate([ya1 + 1, yb1 + 1, ya0, yb0])); ie, is_ = np.searchsorted(np.maximum.accumulate(ya1), ts), np.searchsorted(ya0, ts); je, js = np.searchsorted(np.maximum.accumulate(yb1), ts), np.searchsorted(yb0, ts)
+        cs = np.unique(np.concatenate([[[0, 0]]] + [np.stack(z, 1) for z in ((ie, je), (is_, js), (ie, js), (is_, je))]), axis=0); cs = cs[cs.sum(1) < n + m]; cs = cs[np.lexsort((cs[:, 0], cs.sum(1)))]; I, J = cs[:, 0], cs[:, 1]; A_, B_ = np.r_[A, -1], np.r_[B, -1]
+        x, y, u, v = np.where(I > 0, A_[I - 1], -1), np.where(J > 0, B_[J - 1], -1), A_[I], B_[J]; dl = tr(x, v) + tr(y, u) - tr(x, u) - tr(y, v); k = dl < INF / 2; I, J, dl = I[k], J[k], dl[k]       # разрезы (сколько кусков A и B до него) и цена обмена
+        X = np.concatenate([E[A], E[B]]); W = np.concatenate([np.where(sa, 0.0, w[A]), np.where(sb, 0.0, w[B])])                                               # общий кусок о линии ничего не говорит
+        if W[:n].sum() <= 0 or W[n:].sum() <= 0:
+            return None
+        cen = lambda s: np.average(X, axis=0, weights=W * s) if (W * s).sum() > 0 else X.mean(0); lab0 = np.r_[np.zeros(n), np.ones(m)]
+        cost = lambda lab, c: float((W * np.where(lab == 0, ((X - c[0]) ** 2).sum(1), ((X - c[1]) ** 2).sum(1))).sum()); c0 = (cen(lab0 == 0), cen(lab0 == 1)); base = cost(lab0, c0); best = (0.0, None)
+        g = int(np.argmax(W * ((X - np.average(X, axis=0, weights=W)) ** 2).sum(1))); h = int(np.argmax(W * ((X - X[g]) ** 2).sum(1))); c2 = (X[g], X[h])
+        for _ in range(6):
+            z = ((X - c2[0]) ** 2).sum(1) > ((X - c2[1]) ** 2).sum(1); c2 = (cen(~z), cen(z))
+        M = len(I); OK = [np.flatnonzero((I[:k] <= I[k]) & (J[:k] <= J[k])) for k in range(M)]
+        for c in (c0, c2):
+            last = None
+            for _ in range(4):
+                e = W * (((X - c[1]) ** 2).sum(1) - ((X - c[0]) ** 2).sum(1)); GA, GB = np.r_[0, np.cumsum(e[:n])], np.r_[0, np.cumsum(-e[n:])]; H = GA[I] + GB[J]; HE = GA[-1] + GB[-1]
+                D1, D0, B1, B0 = dl - H, np.full(M, INF), np.full(M, -1), np.full(M, -1)              # D1 — после разреза линии обменяны, D0 — снова как есть
+                for k in range(1, M):
+                    s = OK[k]
+                    if len(s):
+                        q0, q1 = s[int(D0[s].argmin())], s[int(D1[s].argmin())]
+                        if D0[q0] < 0:
+                            D1[k] += D0[q0]; B1[k] = q0
+                        D0[k] = dl[k] + H[k] + D1[q1]; B0[k] = q1
+                k0, k1 = int(D0.argmin()), int(D1.argmin()); _, s, k = min((0.0, 0, -1), (float(D0[k0]), 1, k0), (float(D1[k1] + HE), 2, k1)); tg = []
+                while k >= 0:
+                    tg.append(k); k, s = (B0[k], 2) if s == 1 else (B1[k], 1)
+                tg = tg[::-1]
+                if tg == last:
+                    break
+                last = tg; lab = lab0.copy()
+                for a in range(0, len(tg), 2):
+                    i1, j1 = (I[tg[a + 1]], J[tg[a + 1]]) if a + 1 < len(tg) else (n, m); lab[I[tg[a]]:i1] = 1; lab[n + J[tg[a]]:n + j1] = 0
+                c = (cen(lab == 0), cen(lab == 1)); g_ = cost(lab, c) + float(dl[tg].sum()) - base
+                if g_ < best[0] - 1e-6:
+                    best = (g_, [(int(I[k]), int(J[k])) for k in tg])
+        if best[1] is None:
+            return None
+        A, B, A2, B2, pa, pb, s = A.tolist(), B.tolist(), [], [], 0, 0, 0
+        for i, j in best[1] + [(n, m)]:
+            (B2 if s else A2).extend(A[pa:i]); (A2 if s else B2).extend(B[pb:j]); pa, pb, s = i, j, 1 - s
+        return A2, B2
+    P = [list(x) for x in P]; any_ = False
+    for _ in range(rounds):
+        ch = False
+        for a in range(K):
+            for b in range(a + 1, K):
+                z = pair(P[a], P[b]) if P[a] and P[b] else None
+                if z is not None:
+                    P[a], P[b] = z; ch = any_ = True
+        if not ch:
+            break
+    return P, any_
+
+
 def _cut(a, b):
     """строка перехода с куска a на кусок b, идущие внахлёст"""
     return int(round(b["y0"] + .6 * (a["y1"] - b["y0"] + 1))) if b["y0"] > a["y0"] else a["y1"] + 1
@@ -513,6 +588,11 @@ def solve(r, mods, opt=OPT):
         sm["T"] = temp; u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
         q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; fl, N = flow(q, pq, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc)
         P = reroute(q, P0, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
+        for _ in range(int(opt.get("swap", 0))):
+            P, z = exchange(q, P, pq, sm, opt["lam"], opt["restart"], opt["eta"])
+            if not z:
+                break
+            P = reroute(q, P, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=2)
         chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
         for x in P:
             for v in x:

@@ -354,8 +354,11 @@ def cmd_replay():
             (out / "_replay_ok.txt").unlink(missing_ok=True)
             for old in out.glob("*_auto.nlgx"):
                 old.unlink()
+            _buf = io.StringIO()
             try:
-                with contextlib.redirect_stdout(io.StringIO()):
+                from auto import line_choice as _LCw
+                _LCw._SAID.clear()                        # 27.12: предупреждения проходов («⚠ … НЕ включено», сбой прохода) — по каждому листу
+                with contextlib.redirect_stdout(_buf):
                     E.emit_into_frame(traces, c["frame_nlgx"], c["frame"], out, c["stem"], cfg.mnemonics,
                                       image=c["image"], las=False, cv=cfg.cv)
                 stat[nm][0] += 1
@@ -363,6 +366,9 @@ def cmd_replay():
                     (out / "_replay_ok.txt").write_text(SPEC[nm], encoding="utf-8")
             except Exception as e:
                 stat[nm][1] += 1; print(f"  {n.stem[:44]} {nm} ПАДЕНИЕ {type(e).__name__}: {e}")
+            _w = [q.strip() for q in _buf.getvalue().splitlines() if "⚠" in q]
+            if _w:                                        # раньше они терялись вместе с выводом: проход мог отпасть молча
+                print(f"  {n.stem[:44]} {nm} предупреждения: " + " | ".join(_w)[:400])
     for nm, (ok, bad) in stat.items():
         print(f"★ ПОВТОР {nm}: выдано {ok}, пропущено/упало {bad} из {len(sheets)}" + (f" (готовых с прошлого раза {resumed})" if resumed else ""))
     # ⛔ 27.09 (разбор): маркер ПОЛНОГО повтора — драйверы и `_replay_sweep --skip-replay` верят ему, а не наличию каталога
