@@ -81,6 +81,21 @@ def region(z):
     Image.MAX_IMAGE_PIXELS = None; im.EXIF_TRANSPOSE = False; P = z["P"]; y0, x0 = int(z["y0"]), int(z["x0"]); return im.load_rgb(str(z["image"]))[y0:y0 + P.shape[0], x0:x0 + P.shape[1]]
 
 
+def strip_save(stem, rgb, q=95):
+    """кусок скана трека — полосами JPEG (у JPEG предел 65 535 строк): повторные проходы не перечитывают сканы по 400 МБ"""
+    import cv2
+    f = ALL / "rgb" / (stem + ".npz"); J = [np.frombuffer(cv2.imencode(".jpg", rgb[y:y + 30000, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, q, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, 0x111111])[1], np.uint8) for y in range(0, len(rgb), 30000)]
+    np.savez(f.with_suffix(".tmp.npz"), n=np.array([len(j) for j in J]), j=np.concatenate(J)); f.with_suffix(".tmp.npz").replace(f)
+
+
+def strip_load(stem, z):
+    import cv2
+    f = ALL / "rgb" / (stem + ".npz")
+    if not f.exists():
+        return region(z)
+    q = np.load(f); return np.concatenate([cv2.imdecode(b, 1)[..., ::-1] for b in np.split(q["j"], np.cumsum(q["n"])[:-1])])
+
+
 def feat_one(path):
     from extract_nlgx import extract
     from _multi_replica_probe import dense
@@ -94,7 +109,9 @@ def feat_one(path):
         if bool(z["shifted"]):
             return Path(path).stem, "сдвиг строк — пропуск"
         P = z["P"]; y0, x0 = int(z["y0"]), int(z["x0"]); nm = str(z["sheet"]); sl = json.loads(str(z["slots"])); n = src()[nm]; mt = extract(str(n)); names = {s["name"] for s in sl}; G = {c["name"]: dense(c) for c in mt["curves"] if c["name"] in names}; G = {k: g for k, g in G.items() if len(g) >= 50}
-        rec = core(P, region(z), G, edges(mt, names, P.shape[1], x0), int(z["k"]), y0, x0); rec.pop("first"); rec.update(sheet=nm, track=int(z["track"]), well=n.parent.parent.name, slots=sl, set=str(z["set"]), kslots=str(z["kslots"]))
+        rgb = region(z)
+        if os.path.getsize(str(z["image"])) > 6e7: strip_save(Path(path).stem, rgb)                # большие TIFF — в компактные полосы
+        rec = core(P, rgb, G, edges(mt, names, P.shape[1], x0), int(z["k"]), y0, x0); rec.pop("first"); rec.update(sheet=nm, track=int(z["track"]), well=n.parent.parent.name, slots=sl, set=str(z["set"]), kslots=str(z["kslots"]))
         pickle.dump(rec, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); return Path(path).stem, len(rec["T"])
     except Exception as e:
         return Path(path).stem, f"{type(e).__name__}: {e}"
@@ -102,7 +119,7 @@ def feat_one(path):
 
 def cmd_feats(a):
     from multiprocessing import Pool
-    (ALL / "feats").mkdir(parents=True, exist_ok=True); fs = [str(f) for f in sorted(MAPS.glob("*.npz")) if ".tmp" not in f.name and not (ALL / "feats" / (f.stem + ".pkl")).exists()]; T0 = time.time(); n = k = 0
+    (ALL / "feats").mkdir(parents=True, exist_ok=True); (ALL / "rgb").mkdir(exist_ok=True); fs = [str(f) for f in sorted(MAPS.glob("*.npz")) if ".tmp" not in f.name and not (ALL / "feats" / (f.stem + ".pkl")).exists()]; T0 = time.time(); n = k = 0
     if a.rev: fs = fs[::-1]
     with Pool(a.procs) as p:
         for s, c in p.imap_unordered(feat_one, fs):
@@ -118,7 +135,7 @@ def cmd_embed(a):
     folds = json.loads((SEG / "folds.json").read_text(encoding="utf-8")); i0, n0 = (int(x) for x in a.shard.split("/")); d = ALL / "emb" / a.name; d.mkdir(parents=True, exist_ok=True); T0 = time.time(); nets = {}
     fs = [f for f in sorted((ALL / "feats").glob("*.pkl")) if not (d / (f.stem + ".npy")).exists()]; fs = [f for f in fs if hash_shard(f.stem, n0) == i0]
     def rd(f):
-        r = pickle.load(open(f, "rb")); return f, r["well"], r["T"], region(np.load(MAPS / (f.stem + ".npz")))
+        r = pickle.load(open(f, "rb")); return f, r["well"], r["T"], strip_load(f.stem, np.load(MAPS / (f.stem + ".npz")))
     with ThreadPoolExecutor(2) as ex:
         q = [ex.submit(rd, f) for f in fs[:3]]; k = 3; n = 0
         while q:

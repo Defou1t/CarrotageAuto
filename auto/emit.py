@@ -459,8 +459,12 @@ def _line_choice_pass(spec, model, mapping, traces, get_gray, get_rgb, sheet_nam
             LC._announce(f"⚠ арбитр раздвигания ({nodup_arb or 'не задан'}) НЕ включён: нет модели — правило «sum»")
         else:
             arb_ = (ck_, float(nodup_arb_m))
+    joint_ = []                                         # §6.411: все пути совместного ведения листа (и совпавшие с прежними кандидатами) — для признака согласия
+    for L, tr in extra:
+        if getattr(L, "joint", None) is not None and len(tr):
+            _d = LC.dense_tr(tr); _y = np.array(sorted(_d)); joint_.append((_y, np.array([_d[int(y)] for y in _y]), L.joint))
     rep_ = LC.choose(sheet_name, slots, cands, written, path, meta_mod.mnem_root, scales=scales, look=(gray, paper), seg=seg,
-                     segfam=segfam, nodup=nodup, nodup_tau=nodup_tau, nodup_rule=nodup_rule, info=info_, nodup_arb=arb_)
+                     segfam=segfam, nodup=nodup, nodup_tau=nodup_tau, nodup_rule=nodup_rule, info=info_, nodup_arb=arb_, joint=joint_)
     for name, (k, p) in rep_.items():
         if k is None:                                   # §6.283: трассу слота забрал другой слот, своей нет — слот пуст
             mapping.pop(name, None)

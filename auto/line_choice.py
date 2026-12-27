@@ -510,7 +510,7 @@ def _nodup(slots, by, ROWS, P, cl, out, theta, tau2, dense, written, rule="p", i
 
 
 def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, seg=None, segfam=None, nodup=0.0, nodup_tau=0.05, nodup_rule="p", info=None,
-           nodup_arb=None):
+           nodup_arb=None, joint=None):
     """slots — [(имя, top_y, n_rows, (xl, xr))] в порядке рамки (только слоты с цепочкой шкал);
     cands — [dict(src, tr — исходная трасса, dense, style, rough)];
     written — [(имя, плотная записанная трасса)] в порядке рамки (что стоит в слотах сейчас).
@@ -561,6 +561,12 @@ def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, 
                 _announce("⚠ модель выбора трассы ждёт признак по семействам (§6.350), а `line_choice_segfam` не задан — признак пуст")
             for c_, v_ in zip(CS, sm_):
                 c_["segfam"] = v_
+        if ck.get("joint"):                               # §6.411: пути совместного ведения приходят доп. кандидатами (`traces.extra`, у их Line — .joint)
+            jp = list(joint or [])
+            if not jp:
+                _announce("⚠ модель выбора трассы ждёт пути совместного ведения (§6.411), а их нет — признак пуст")
+            for c_, v_ in zip(CS, joint_features([c["dense"] for c in cands], [getattr(c.get("L"), "joint", None) for c in cands], jp)):
+                c_["joint"] = v_
         out = _choose_stack(ck, sheet, slots, CS, used, root_of, scales=scales,
                             nodup=(nodup, nodup_tau, [c["dense"] for c in cands], dict(written), nodup_rule, info, nodup_arb) if nodup > 0 else None)
         return out
