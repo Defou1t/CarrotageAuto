@@ -27,6 +27,9 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .t img,.t svg{position:absolute;inset:0;width:100%;height:100%;display:block}
 .t svg{pointer-events:none}
 #page.off .t svg{visibility:hidden}
+#page.was .t svg.new,#page:not(.was) .t svg.old{display:none}
+#was[aria-pressed=true]{background:#5b3a00;border-color:#5b3a00}
+#wasnote{color:#5b3a00;font-weight:600}
 .c{fill:none;stroke-width:var(--lw);vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .j{fill:none;stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:5 5;opacity:.75}
 .n{font-weight:600;paint-order:stroke;stroke:#fff;stroke-linejoin:round}
@@ -82,6 +85,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     <button id="undo" title="Ctrl+Z">Отменить</button>
   </div>
   <div class="g"><button id="hide" title="Удерживайте пробел, чтобы увидеть тушь под линией">Скрыть линии</button>
+    <button id="was" title="Прежняя версия тех же линий, для сравнения (5)" hidden>Было раньше</button><span id="wasnote" hidden>прежняя версия, пометки ставьте на новой</span>
     <label class="g">Толщина <input id="lw" type="range" min="1" max="6" step="0.5" value="2" style="width:80px"></label></div>
   <div class="g"><button id="zo" title="Мельче">−</button><span id="zv" style="min-width:46px;text-align:center"></span><button id="zi" title="Крупнее">+</button></div>
   <span id="dep" class="mut" style="min-width:90px"></span>
@@ -91,6 +95,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 <div id="side">
   <h2 id="prog"></h2>
   <h2>Кривые: щелчок по имени оставляет только её</h2><div id="curves"></div>
+  <p id="jn" class="mut" style="margin:6px 0 0"></p>
   <h2 id="mh"></h2><div id="list"></div>
   <h2>Как проверять</h2>
   <ol>
@@ -100,6 +105,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     <li>Если кривая неверна целиком, нажмите рядом с её именем «вся неверна».</li>
     <li>Тонкий пунктир — прыжок линии. Его обводить не нужно, он уже найден.</li>
     <li>«Лист проверен» значит: всё, что не обведено, верно.</li>
+    <li>«Было раньше» показывает те же линии в прежней версии, для сравнения. На ней пометки не ставятся.</li>
   </ol>
   <p class="mut">Пометки сохраняются в этом браузере сами. В конце нажмите «Сохранить разметку»: файл попадёт в «Загрузки».</p>
   <button id="load">Открыть сохранённую разметку</button><input id="file" type="file" accept=".json" hidden>
@@ -126,7 +132,8 @@ const el=(n,a={},p)=>{const e=document.createElementNS(NS,n);for(const k in a)e.
 const btn=(txt,cls,fn)=>{const b=document.createElement("button");b.textContent=txt;if(cls)b.className=cls;b.onclick=fn;return b};
 const press=(b,v)=>b.setAttribute("aria-pressed",!!v);
 const short=n=>{const a=n.split(" ")[0];return S.curves.filter(c=>c.n.split(" ")[0]===a).length>1?n:a};
-const colour=n=>COL[S.curves.findIndex(c=>c.n===n)%COL.length];
+const colour=n=>{const k=S.curves.findIndex(c=>c.n===n);return k<0?"#444":COL[k%COL.length]};
+const jumps=cs=>cs.reduce((s,c)=>s+c.j.length,0);let was=false;
 
 function depth(y){const D=S.depth;if(!D||D.length<2)return null;
   let i=1;while(i<D.length-1&&D[i][0]<y)i++;
@@ -144,6 +151,7 @@ function show(tag){
   document.querySelectorAll(".t").forEach(t=>t.remove());io.disconnect();
   const m=$("marks");m.setAttribute("viewBox",`0 0 ${S.W} ${S.H}`);
   S.tiles.forEach((t,i)=>{const d=document.createElement("div");d.className="t";d.dataset.i=i;$("page").insertBefore(d,m);io.observe(d)});
+  $("was").hidden=!(S.old&&S.old.length);old_(false);
   zoom=Math.min(1,($("view").clientWidth-20)/S.W*1);layout();
   $("view").scrollTo(0,Math.max(0,S.y0*zoom-80));panel();draw()}
 function layout(){
@@ -155,9 +163,10 @@ function label(t){const f=14/zoom;t.setAttribute("font-size",f);t.setAttribute("
 const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting&&!e.target.firstChild)fill(e.target)}),{root:$("view"),rootMargin:"1500px"});
 function fill(d){
   const i=+d.dataset.i,[a,b]=S.tiles[i];const im=new Image();im.decoding="async";im.alt="";im.src=`sheets/${S.tag}/${String(i).padStart(3,"0")}.jpg`;d.append(im);
-  const s=el("svg",{viewBox:`0 ${a} ${S.W} ${b-a}`,preserveAspectRatio:"none"},null);
-  S.curves.forEach((c,k)=>{
-    const g=el("g",{"data-n":c.n},s),col=COL[k%COL.length];let P="",J="",lab=null;
+  for(const[cs,cl]of[[S.curves,"new"],[S.old||[],"old"]]){if(!cs.length)continue;
+  const s=el("svg",{viewBox:`0 ${a} ${S.W} ${b-a}`,preserveAspectRatio:"none",class:cl},null);
+  cs.forEach(c=>{
+    const g=el("g",{"data-n":c.n},s),col=colour(c.n);let P="",J="",lab=null;
     for(const[y0,xs]of c.r){const y1=y0+xs.length-1;if(y1<a-1||y0>b)continue;
       const u=Math.max(0,a-1-y0),v=Math.min(xs.length-1,b-y0);
       for(let q=u;q<=v;q++)P+=(q===u?"M":"L")+xs[q]+" "+(y0+q);
@@ -165,7 +174,7 @@ function fill(d){
     for(const[y,x0,x1]of c.j)if(y>=a-1&&y<=b)J+=`M${x0} ${y}L${x1} ${y+1}`;
     if(P)el("path",{d:P,class:"c",stroke:col},g);if(J)el("path",{d:J,class:"j",stroke:col},g);
     if(lab){const t=el("text",{x:lab[0]+10/zoom,y:lab[1],class:"n",fill:col},g);t.textContent=short(c.n);label(t)}});
-  d.append(s);vis(s)}
+  d.append(s);vis(s)}}
 function vis(root){(root||document).querySelectorAll("g[data-n]").forEach(g=>{const n=g.dataset.n;g.style.display=(solo?solo!==n:off.has(n))?"none":""})}
 function setZoom(z,cx,cy){
   z=Math.max(.15,Math.min(3,z));const v=$("view"),p=$("page"),r=v.getBoundingClientRect();
@@ -182,6 +191,7 @@ function panel(){
     const n=btn(c.n,"nm",()=>{solo=solo===c.n?null:c.n;vis();panel()});
     const b=btn("вся неверна","bad",()=>{d.wrong=d.wrong.includes(c.n)?d.wrong.filter(x=>x!==c.n):[...d.wrong,c.n];store();panel()});press(b,d.wrong.includes(c.n));
     r.append(k,w,n,b);C.append(r)});
+  $("jn").textContent=S.old&&S.old.length?`Прыжков линии на листе: было ${jumps(S.old)}, стало ${jumps(S.curves)}`:"";
   const L=$("list");L.textContent="";$("mh").textContent=`Пометки на листе: ${d.marks.length}`;
   d.marks.forEach((m,i)=>{const r=document.createElement("div");r.className="mk";const[a,b]=span(m);
     const g=btn(`${i+1}. ${m.t==="err"?"Ошибка":"Верный ход"} · ${dtxt(a,b)}`+(m.c.length?` · ${m.c.map(short).join(", ")}`:"")+(m.k?` · ${m.k}`:"")+(m.note?` · ${m.note}`:""),"go",
@@ -195,7 +205,7 @@ const span=m=>{const y=m.p.map(p=>p[1]);return[Math.min(...y),Math.max(...y)]};
 // ── пометки ─────────────────────────────────────────────────────────────────────────────────────
 const path=p=>"M"+p.map(q=>q[0]+" "+q[1]).join("L");
 function draw(){
-  const s=$("marks");s.textContent="";s.setAttribute("class",tool==="hand"?"hand":tool==="rub"?"rub":"draw");
+  const s=$("marks");s.textContent="";s.setAttribute("class",tool==="hand"||was?"hand":tool==="rub"?"rub":"draw");
   for(const m of st(S.tag).marks){const g=el("g",{class:`m ${m.t}${m===cur?" cur":""}`},s),d=path(m.p);
     if(m.t==="fix")el("path",{d,class:"v b"},g);el("path",{d,class:"v"},g);
     el("path",{d,class:"hit"},g).addEventListener("click",()=>{if(tool==="rub")del(m)})}}
@@ -244,6 +254,8 @@ IDX.forEach(s=>{const o=document.createElement("option");o.value=s[0];o.textCont
 const step=d=>{const i=IDX.findIndex(s=>s[0]===S.tag)+d;if(IDX[i])open_(IDX[i][0])};
 $("sel").onchange=e=>open_(e.target.value);$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
 $("tHand").onclick=()=>setTool("hand");$("tErr").onclick=()=>setTool("err");$("tFix").onclick=()=>setTool("fix");$("tRub").onclick=()=>setTool("rub");$("undo").onclick=undo;
+function old_(v){was=v&&!!(S.old&&S.old.length);$("page").classList.toggle("was",was);press($("was"),was);$("wasnote").hidden=!was;pop();draw()}
+$("was").onclick=()=>old_(!was);
 const hide=v=>{$("page").classList.toggle("off",v);press($("hide"),v)};
 $("hide").onclick=()=>hide(!$("page").classList.contains("off"));
 $("lw").oninput=e=>document.documentElement.style.setProperty("--lw",e.target.value+"px");
@@ -254,6 +266,7 @@ addEventListener("keydown",e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)
   if(e.code==="Space"){e.preventDefault();if(!e.repeat)hide(true)}
   else if((e.ctrlKey||e.metaKey)&&e.code==="KeyZ"){e.preventDefault();undo()}
   else if(e.key==="Escape")pop();
+  else if(!e.ctrlKey&&e.key==="5")old_(!was);
   else if(!e.ctrlKey&&"1234".includes(e.key))setTool(["hand","err","fix","rub"][+e.key-1])});
 addEventListener("keyup",e=>{if(e.code==="Space"&&!/INPUT/.test(e.target.tagName)){e.preventDefault();hide(false)}});
 $("save").onclick=()=>{const d=new Date(),z=n=>String(n).padStart(2,"0");

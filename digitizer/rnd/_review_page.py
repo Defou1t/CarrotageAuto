@@ -7,6 +7,7 @@ r"""_review_page.py — набор для проверки ТОЛЬКО НАШИ
 Эталона в наборе нет: каждая кривая сверяется с ним, при совпадении > 50% строк сборка падает.
 
   _review_page.py --check F:/nds/output/check_2026-12-20/check.json --out F:/nds/output/review_2026-12-27 [--src F:/nds/output/taskS/rp_lvl/NSE29]
+                  [--old F:/nds/output/final_2026-11/FINAL]   # вторая, прежняя версия линий: кнопка «Было раньше»
 """
 import sys, argparse, json, shutil, os
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
@@ -66,6 +67,7 @@ def main():
     ap.add_argument("--out", default=r"F:/nds/output/review_2026-12-27")
     ap.add_argument("--only", default="", help="номера через запятую — для пробы")
     ap.add_argument("--src", default="", help="каталог другой выдачи (например taskS/rp_lvl/NSE29): те же листы, её линии вместо FINAL")
+    ap.add_argument("--old", default="", help="каталог прежней выдачи: её линии — для сравнения, по кнопке «Было раньше»")
     a = ap.parse_args()
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
@@ -103,11 +105,18 @@ def main():
         for i, (y0, y1) in enumerate(tiles):
             im.resize((w, max(1, round((y1 - y0) * w / W))), Image.LANCZOS, box=(0, y0, W, y1)).save(d / f"{i:03d}.jpg", quality=72)
         del im
+        old = []
+        if a.old:
+            from _segpath_var import sheet_dir
+            q = next(iter(sorted((Path(a.old) / sheet_dir(src)).glob("*_auto.nlgx"))), None)
+            for c in (extract(str(q))["curves"] if q else []):
+                if M.mnem_root(c["name"]) != "DA":
+                    r, j = runs(c); old.append({"n": c["name"], "r": r, "j": j})
         ys = [r[0] for c in cur for r in c["r"]]
-        S = {"tag": tag, "name": src.stem, "W": W, "H": H, "tiles": tiles, "y0": min(ys) if ys else 0, "depth": depth_points(ours), "curves": cur}
+        S = {"tag": tag, "name": src.stem, "W": W, "H": H, "tiles": tiles, "y0": min(ys) if ys else 0, "depth": depth_points(ours), "curves": cur, "old": old}
         (out / "sheets" / f"{tag}.js").write_text(f"window.SHEETS[{json.dumps(tag)}]=" + json.dumps(S, ensure_ascii=False, separators=(",", ":")) + ";",
                                                   encoding="utf-8")
-        print(f"  {tag} {src.stem}: {W}×{H}, плиток {len(tiles)}, кривых {len(cur)}, прыжков {sum(len(c['j']) for c in cur)}")
+        print(f"  {tag} {src.stem}: {W}×{H}, плиток {len(tiles)}, кривых {len(cur)}, прыжков {sum(len(c['j']) for c in cur)}" + (f" (было {sum(len(c['j']) for c in old)})" if old else ""))
     (out / "sheets" / "index.js").write_text(f"window.SET_ID={json.dumps(out.name)};window.INDEX=" + json.dumps(index, ensure_ascii=False) + ";", encoding="utf-8")
     shutil.copy2(Path(__file__).with_suffix(".html"), out / "ПРОВЕРКА.html")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())

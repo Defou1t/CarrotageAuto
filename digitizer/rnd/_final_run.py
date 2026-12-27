@@ -54,10 +54,13 @@ def main():
         cfg = Config(); cfg.out = d; d.mkdir(parents=True, exist_ok=True)
         for kv in a.knob:
             k, v = kv.split("=", 1); old = getattr(cfg.cv, k)
+            if k == "rowdec_ink_seg" and v.startswith("oof:"):      # §6.411: «oof:<каталог>:m[,m…]» — сеть туши фолда скважины листа
+                from auto.line_choice import seg_resolve
+                d_, _, m_ = v.rpartition(":"); v = f"{seg_resolve(d_, n)}:{m_}"
             setattr(cfg.cv, k, type(old)(v) if not isinstance(old, bool) else v.lower() in ("1", "true", "yes"))
-        t = time.time(); st = "ок"
+        t = time.time(); st = "ок"; buf = io.StringIO()
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(buf):
                 try:
                     pipeline.run(str(img), frame_nlgx=str(n), cfg=cfg, las=not a.no_las)
                 except Exception:
@@ -69,6 +72,8 @@ def main():
         except Exception as e:
             fail += 1; st = f"ПАДЕНИЕ {type(e).__name__}: {str(e)[:150]}"
             (d / "_error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        w = [q.strip() for q in buf.getvalue().splitlines() if "⚠" in q]      # §6.411: предупреждения прохода — в журнал, а не в никуда
+        st += (" | " + " | ".join(w)[:400]) if w else ""
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(f"{n.name}\t{time.time() - t:.0f}\t{st}\t{len(list(d.glob('*')))}\n")
         if (done + fail) % 20 == 0:
