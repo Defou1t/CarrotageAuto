@@ -7,13 +7,14 @@
 (в) по окончании выключить ПК, по ходу — бэкапы (git).
 **Способ:** карта сети туши → куски от слияния до разделения → K путей сразу → один отпечаток на линию → перепроведение. Боевой модуль —
 `auto/joint_trace.py` (`cv.joint_trace`, выключен; равен стенду на 10 листах из 10, прод побайтно прежний). Стенд — `digitizer/rnd/_rg_*.py`.
-**Состояние на 27.12, 11:25.** (а) пройден: честный путь среди K у 50.1% слотов без честного кандидата и у 94.9% с честной выдачей; тройка решений содержит честную линию у 92.3% из 6006 слотов.
+**Состояние на 27.12, 12:20.** Критерий (а) пройден; критерий (б) пройден стендом v23e: поле+вне Δ +1927 (порог +1566), сорт A +275 (порог +202). Считается v23f (другое T у решений 1, 2).
 **Цепочки (планировщик, сторож `nds_keepalive`, перезапуск безопасен):**
-1. `nds_rgchain` — готово: 6 сетей-отпечатков вне фолда (`rungraph/emb/rn34_{0..5}.pt`; 5 — скважины вне `folds.json`, т. е. сорт A), сеть на всех скважинах `rn34_all.pt`, отпечатки кусков всех листов;
-2. `nds_rgab` (лог `taskS/_rgab.log`): стенд `line_choice_v23e` (все решения при T 15) → **ждёт файла `rungraph/GO_REPLAY.txt`** (сейчас он снят: лежит `GO_REPLAY.hold`) → повтор `rp_lvl/NSE29` → счёт по частям → A/B с NSE28 → прыжки, строгая мера;
-3. `nds_rgm` (лог `taskS/_rgm.log`): лучшая тройка (T 15 / 4 / 4): пути и кэш `rungraph/all/{paths,cache}/rn34m`, скан `line_choice_rgm`, `line_choice_out_rgm` → стенд `line_choice_v23f`.
-**Дальше руками:** взять из v23e / v23f тот, у кого Δ поле+вне больше; если v23f — в `_rgab_run.ps1` заменить `line_choice_v23e` → `v23f` и кэш `$rg/all/cache/$net|alt` → `…/rn34m|alt`, перезапустить драйвер по PID, скопировать `trace_cnn_*.pt` из v19e, создать `GO_REPLAY.txt`.
-Разбор «какому слоту какая линия» — `_rg_assign.py --dump taskS/lca_v23?.pkl --sfx rg|rgm --name rn34|rn34m`.
+1. `nds_rgm` (лог `taskS/_rgm.log`): стенд `line_choice_v23f` → `=== RGM DONE ===` (лог стенда `rungraph/rgm_lca.log`);
+2. `nds_rgab` (лог `taskS/_rgab.log`): ждёт `rungraph/VER.txt` (одна строка: `v23f rn34m rgm_lca.log` или `v23e rn34 ab_lca.log` — у кого Δ поле+вне больше) и `rungraph/GO_REPLAY.txt` → повтор `rp_lvl/NSE29` (+ `lcset=0.2`;
+   371 лист без кэша путей — `joint=oof:joint_oof` на ходу; списки `rungraph/ab_{f,o,xo,xf}.txt`) → счёт по частям → A/B с NSE28 → прыжки, строгая мера → `=== RGAB DONE ===`.
+**Прошло (в) — отгрузка:** `auto/models/joint_v1.pt` уже собран (`_rg_prod.py pack`, в git не добавлен); обучить выбор трассы на всём (`_line_choice_assign.py … --joint --prod-all --save-dir taskS/line_choice_v23p`), положить `line_choice_v23p.pkl` + `trace_cnn_v23p.pt` (копия v19p);
+в `auto/config.py`: `line_choice`, `joint_trace = "joint_v1.pt"`, `lc_joint_set = 0.2`; база A/B → NSE29; 40 листов проверки переоцифровать `_final_run.py --sheets …` и собрать страницу `_review_page.py --src … --out …` в НОВУЮ папку (пометки привязаны к имени папки).
+Пометки заказчика (`РАЗМЕТКА_*.json` в Загрузках) читает `_review_marks.py`. Раздача линий по слотам — `_rg_assign.py`.
 **Критерии — в ROADMAP §6.411, шаг 6 (до замера).** Не прошло — ручка остаётся выключенной. Прошло — обучить сети и модели на всём (`all`), положить в
 `auto/models`, включить `joint_trace` + новую `line_choice`, погасить в `_trace_cache` (уже погашено), база A/B → NSE29.
 
