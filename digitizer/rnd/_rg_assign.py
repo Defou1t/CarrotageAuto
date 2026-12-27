@@ -26,6 +26,20 @@ def path_k(CS, P):
     return out
 
 
+MU = (-0.1, -0.05, 0.0, 0.05, 0.1, 0.2)
+
+
+def whole(by, fin, V, SL, PT, mu):
+    """дорожка целиком получает K путей одного решения, если их ΣP + mu на слот не меньше ΣP раздачи стенда; решение — с наибольшей ΣP"""
+    g = dict(fin); val = lambda si, k: by[si][k][0] if k is not None and k in by[si] else 0.0
+    for t in {q[0] for q in PT}:
+        ss = [si for si in by if SL[si].get("track", t) == t and any(si in V[f"решение {s}: K путей → слоты"] for s in (0, 1, 2))]
+        if not ss: continue
+        S = [(sum(val(si, V[f"решение {s}: K путей → слоты"].get(si)) for si in ss), -s) for s in (0, 1, 2)]; b, s = max(S)
+        if b + mu * len(ss) >= sum(val(si, fin[si]) for si in ss): g.update({si: V[f"решение {-s}: K путей → слоты"].get(si, fin[si]) for si in ss})
+    return g
+
+
 def main():
     a = ap.parse_args(); Z = pickle.load(open(a.dump, "rb")); P = np.asarray(Z["P"], float); BY = defaultdict(lambda: defaultdict(dict))
     for (sh, si, k, lab, here, _), p in zip(Z["rows"], P): BY[sh][si][k] = (p, lab, here)
@@ -48,6 +62,7 @@ def main():
                     for x, y in zip(*lsa(-W)):
                         if W[x, y] >= 0 and (ss[x] not in g or W[x, y] > by[ss[x]][g[ss[x]]][0]): g[ss[x]] = ks[y]
                 V[f"решение {st}: K путей → слоты"] = g; V[f"решение {st}, где нет — стенд"] = {si: g.get(si, fin[si]) for si in by}
+            for mu in MU: V[f"дорожка целиком K, если ΣP + {mu}·K ≥ стенда"] = whole(by, fin, V, SL, PT, mu)
             V["оракул (любой честный кандидат)"] = {si: next((k for k, v in by[si].items() if v[1]), None) for si in by}
             for nm, g in V.items():
                 R[grp][nm, "имя"] += sum(lab(si, g.get(si)) for si in tr if si in by); got = {k for k in g.values() if k is not None}; R[grp][nm, "без имени"] += sum(any(lab(si, k) for k in got) for si in tr if si in by)
