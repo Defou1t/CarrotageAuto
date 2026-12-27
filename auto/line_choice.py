@@ -165,6 +165,35 @@ def joint_features(denses, own, joint, step=8, tol=3.0, sets=3):
     return out
 
 
+def joint_sets(slots, sets, fin, P, mu):
+    """§6.411: дорожка целиком — K путей ОДНОГО решения совместного ведения, 1:1 по наибольшей ΣP, если их ΣP + mu на слот не меньше ΣP
+    прежней раздачи. slots — слоты дорожки, sets — {решение: [кандидаты]}, fin — {слот: кандидат | None}, P — {(слот, кандидат): P}.
+    → {слот: кандидат} ({} — дорожка остаётся как была)"""
+    from scipy.optimize import linear_sum_assignment
+    best = None
+    for s in sorted(sets):
+        ks = list(dict.fromkeys(sets[s]))
+        if not ks:
+            continue
+        W = np.array([[P.get((si, k), -1.0) for k in ks] for si in slots])
+        g = {slots[x]: ks[y] for x, y in zip(*linear_sum_assignment(-W)) if W[x, y] >= 0}
+        v = sum(P[si, k] for si, k in g.items())
+        if g and (best is None or v > best[0] + 1e-9):
+            best = (v, g)
+    if best is None or best[0] + mu * len(slots) < sum(P.get((si, fin.get(si)), 0.0) for si in slots):
+        return {}
+    return best[1]
+
+
+def path_cands(CS, joint):
+    """путь совместного ведения i → кандидат: свой или прежний, с которым он совпал при сборе (концы ±5 строк, квантили x ±2 px)"""
+    out = []
+    for ys, xs, _ in joint:
+        q = np.percentile(xs, [10, 50, 90]); a, b = int(ys[0]), int(ys[-1])
+        out.append(next((k for k, c in enumerate(CS) if abs(c["y0"] - a) <= 5 and abs(c["y1"] - b) <= 5 and np.all(np.abs(np.asarray(c["xs_q"]) - q) <= 2)), None))
+    return out
+
+
 def available(spec):
     try:
         import sklearn                                          # noqa: F401
@@ -231,7 +260,7 @@ def _clusters(CS):
     return lab
 
 
-def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None):
+def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None, jset=None):
     """§6.283: два яруса + назначение 1:1 по листу (как `digitizer/rnd/_line_choice_assign.py --feat stack --extra`).
     → {имя слота: индекс кандидата или None (слот опустел: его трассу забрал другой слот)}."""
     from scipy.optimize import linear_sum_assignment
@@ -356,6 +385,17 @@ def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None):
         else:
             i = max([i for i in by[si] if cl[ROWS[i][1]] == new], key=lambda i: P[i])
             out[slots[si][0]] = (ROWS[i][1], float(P[i]))
+    if jset is not None:                                  # §6.411: (надбавка, {имя слота: дорожка}, {дорожка: {решение: [кандидаты]}})
+        mu, trk, sets = jset; PD = {(ROWS[i][0], ROWS[i][1]): float(P[i]) for i in range(len(ROWS))}; fin = {}
+        for si in S:
+            h = [i for i in by[si] if ROWS[i][3]]; n_ = slots[si][0]
+            fin[si] = out[n_][0] if n_ in out else ROWS[max(h, key=lambda i: P[i])][1] if h else None
+        for t in sorted(sets):
+            for si, k in joint_sets([si for si in S if trk.get(slots[si][0]) == t], sets[t], fin, PD, mu).items():
+                if cl[k] == curc[si]:
+                    out.pop(slots[si][0], None)
+                else:
+                    out[slots[si][0]] = (k, PD[si, k])
     if nodup is not None:
         _nodup(slots, by, ROWS, P, cl, out, *nodup, sheet=sheet)
     return out
@@ -516,7 +556,7 @@ def _nodup(slots, by, ROWS, P, cl, out, theta, tau2, dense, written, rule="p", i
 
 
 def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, seg=None, segfam=None, nodup=0.0, nodup_tau=0.05, nodup_rule="p", info=None,
-           nodup_arb=None, joint=None):
+           nodup_arb=None, joint=None, joint_set=0.0, track_of=None):
     """slots — [(имя, top_y, n_rows, (xl, xr))] в порядке рамки (только слоты с цепочкой шкал);
     cands — [dict(src, tr — исходная трасса, dense, style, rough)];
     written — [(имя, плотная записанная трасса)] в порядке рамки (что стоит в слотах сейчас).
@@ -573,7 +613,14 @@ def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, 
                 _announce("⚠ модель выбора трассы ждёт пути совместного ведения (§6.411), а их нет — признак пуст")
             for c_, v_ in zip(CS, joint_features([c["dense"] for c in cands], [getattr(c.get("L"), "joint", None) for c in cands], jp)):
                 c_["joint"] = v_
-        out = _choose_stack(ck, sheet, slots, CS, used, root_of, scales=scales,
+        jset = None
+        if joint_set > 0 and joint and track_of:          # §6.411: дорожка целиком получает K путей одного решения
+            sets = {}
+            for (_, _, j_), k_ in zip(joint, path_cands(CS, joint)):
+                if k_ is not None:
+                    sets.setdefault(j_["track"], {}).setdefault(int(j_.get("set", 0)), []).append(k_)
+            jset = (float(joint_set), track_of, sets)
+        out = _choose_stack(ck, sheet, slots, CS, used, root_of, scales=scales, jset=jset,
                             nodup=(nodup, nodup_tau, [c["dense"] for c in cands], dict(written), nodup_rule, info, nodup_arb) if nodup > 0 else None)
         return out
     model, fams, tau, dlt = ck["model"], dict(ck["fams"]), ck["tau"], ck["delta"]

@@ -207,7 +207,7 @@ REPLAY_KEYS = {"rdpick": ("rowdec_pick", int), "rdmodel": ("rowdec_pick_model", 
                "lcseg": ("line_choice_seg", str),        # ★ 29.10 (§6.348): сеть туши для признака выбора трассы; "oof:<каталог>"
                "linechoice": ("line_choice", str),      # ★ 04.10 (§6.280): выбор трассы для слота; "oof:<каталог>" — замер
                "nsafter": ("name_style_after", lambda v: bool(int(v))),   # ★ 04.10 (§6.286): имена по стилю ещё раз после выбора
-               "joint": ("joint_trace", str), "jointseg": ("joint_seg", str),   # §6.411: совместное ведение; "oof:<каталог>" — фолд скважины
+               "joint": ("joint_trace", str), "jointseg": ("joint_seg", str), "lcset": ("lc_joint_set", float),   # §6.411: совместное ведение; "oof:<каталог>" — фолд скважины
                "detour": ("detour", str),               # §6.355: объезды; "oof:<каталог>" — модель фолда листа
                "detourseg": ("detour_seg", str),        # §6.355: сеть туши признаков объездов; "oof:<каталог>"
                "detourtau": ("detour_tau", float),
@@ -305,6 +305,7 @@ def cmd_replay():
             cfg.cv.line_choice_segfam = ""        # §6.350 — только явно `lcsegfam=`
             cfg.cv.name_style_after = False       # ★ 04.10: §6.286 — только явно `nsafter=1`
             cfg.cv.joint_trace = ""               # §6.411 — только явно `joint=`
+            cfg.cv.lc_joint_set = 0.0             # §6.411 — только явно `lcset=`
             cfg.cv.detour = ""                    # §6.355 — только явно `detour=` (и `detourseg=`, `detourtau=`)
             cfg.cv.spike_seg = ""                 # §6.356 — только явно `spikeseg=`
             cfg.cv.level_segvote = 0.0            # §6.357 — только явно `levelsegvote=`

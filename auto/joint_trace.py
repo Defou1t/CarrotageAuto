@@ -537,6 +537,11 @@ def load(path):
     return _CK[path]
 
 
+def track_of(band, tr):
+    """дорожка слота — с наибольшим перекрытием его шкалы; tr — {индекс: (x лево, x право)}"""
+    return max(tr, key=lambda t: min(band[1], tr[t][1]) - max(band[0], tr[t][0]))
+
+
 def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
     """rgb — скан в системе трасс (выпрямленный, если у рамки есть сдвиг строк); slots — [(имя, top_y, n_rows, (x лево, x право))]; lines — Line ведения
     (новые копируются с линии того же трека); edges_of(имена) → края шкал слотов, x листа. → [(Line с .joint, {строка: x})]"""
@@ -547,7 +552,7 @@ def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
     if not tr:
         return []
     for s in slots:
-        by.setdefault(max(tr, key=lambda t: min(s[3][1], tr[t][1]) - max(s[3][0], tr[t][0])), []).append(s)
+        by.setdefault(track_of(s[3], tr), []).append(s)
     for t in sorted(by):
         sl = by[t]; y0 = max(0, min(s[1] for s in sl) - 8); y1 = min(H, max(s[1] + s[2] for s in sl) + 8); x0 = max(0, int(tr[t][0]) - PAD); x1 = min(W, int(tr[t][1]) + PAD)
         if y1 - y0 < 64 or x1 - x0 < 64:
