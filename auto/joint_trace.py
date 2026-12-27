@@ -347,34 +347,40 @@ def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, cap=400.0):
     want = sorted({(C[x][-1], C[y][0]) for _, _, ks, new in ev for x in ks for y in new if C[x] and C[y]}); lv = dict(zip(want, loc(want))) if want else {}
     lc = [np.array([[lv[(C[x][-1], C[y][0])] if C[x] and C[y] else 1.0 for y in new] for x in ks]) for _, _, ks, new in ev]
 
-    def decode(MU):
-        D = we[:, None] * ((F[:, None] - MU[None]) ** 2).sum(-1); ini = list(range(K)); r0 = D[ini]; S = []      # цепочка × метка
-        if K <= 5:
-            for p in permutations(range(K)):
-                S.append((float(sum(r0[a, p[a]] for a in range(K))), p))
+    ZB = np.random.default_rng(1).integers(0, 2 ** 63, (K, K), dtype=np.uint64); one = np.arange(K); PMS = {}      # состояние луча — перестановка меток; ключ — сумма случайных чисел
+    for _, _, ks, _ in ev:
+        if len(ks) <= 5 and len(ks) not in PMS:
+            pm = np.array(list(permutations(range(len(ks))))); PMS[len(ks)] = (pm, np.argsort(pm, 1), np.arange(len(ks)))
+
+    def decode(MU, sym=False):
+        """sym — метки равноправны (отпечатков ещё нет): начинаем с одной расстановки, иначе луч забит её копиями"""
+        D = we[:, None] * ((F[:, None] - MU[None]) ** 2).sum(-1); r0 = D[:K]                # цепочка × метка
+        if sym:
+            A = one[None].copy()
+        elif K <= 5:
+            A = np.array(list(permutations(range(K))))
         else:
-            _, p = lsa(r0); S = [(float(sum(r0[a, p[a]] for a in range(K))), tuple(p))]
-            for a in range(K):
-                for b in range(a + 1, K):
-                    q = list(p); q[a], q[b] = q[b], q[a]; S.append((float(sum(r0[x, q[x]] for x in range(K))), tuple(q)))
-        S = sorted(S)[:beam]; B = [(c, {k: p[k] for k in range(K)}, None) for c, p in S]; hist = []
+            _, z = lsa(r0); A = [z]
+            for x in range(K):
+                for y in range(x + 1, K):
+                    q = z.copy(); q[x], q[y] = q[y], q[x]; A.append(q)
+            A = np.array(A)
+        c = r0[one, A].sum(1); o = np.argsort(c, kind="stable")[:beam]; A, c = A[o], c[o]; A0 = A; key = ZB[one, A].sum(1); col = {k: k for k in range(K)}; hist = []
         for (_, v, ks, new), M in zip(ev, lc):
-            nb = {}; m = len(ks); PM = list(permutations(range(m))) if m <= 4 else None
-            for h, (c, act, _) in enumerate(B):
-                lab = [act[x] for x in ks]; base = {x: l for x, l in act.items() if x not in ks}
-                if PM is None:
-                    q = M + D[np.ix_(new, lab)].T; _, z = lsa(q); cand = [tuple(z)]
-                else:
-                    cand = PM
-                for z in cand:
-                    s = c + sum(M[a, z[a]] + D[new[z[a]], lab[a]] for a in range(m)); g = dict(base); g.update({new[z[a]]: lab[a] for a in range(m)}); k = tuple(sorted(g.items()))
-                    if k not in nb or s < nb[k][0]:
-                        nb[k] = (s, g, (h, z))
-            nx = sorted(nb.values(), key=lambda t: t[0])[:beam]; hist.append(nx); B = nx
+            m = len(ks); q = np.array([col.pop(x) for x in ks]); lab = A[:, q]; T_ = M[None] + D[new][:, lab].transpose(1, 2, 0)      # луч × вход × выход
+            if m in PMS:
+                pm, iv, am = PMS[m]; s = (c[:, None] + T_[:, am, pm].sum(-1)).ravel(); nl = lab[:, iv]
+                kk = ((key - ZB[q, lab].sum(1))[:, None] + ZB[q, nl].sum(-1)).ravel(); o = np.argsort(s, kind="stable"); _, f1 = np.unique(kk[o], return_index=True); o = o[np.sort(f1)[:beam]]
+                h, z = np.divmod(o, len(pm)); A = A[h]; A[:, q] = nl[h, z]; c, key = s[o], kk[o]; hist.append((h, pm[z]))
+            else:                                                                           # большое слияние — лучшая перестановка на луч
+                z = np.array([lsa(x)[1] for x in T_]); s = c + T_[np.arange(len(A))[:, None], np.arange(m), z].sum(1); A = A.copy(); A[np.arange(len(A))[:, None], q[z]] = lab
+                kk = ZB[one, A].sum(1); o = np.argsort(s, kind="stable"); _, f1 = np.unique(kk[o], return_index=True); o = o[np.sort(f1)[:beam]]; A, c, key = A[o], s[o], kk[o]; hist.append((o, z[o]))
+            for k, y in zip(q.tolist(), new):
+                col[y] = k
         z = 0; Z = []
-        for t in range(len(ev) - 1, -1, -1):                                                # обратный ход
-            h, p = hist[t][z][2]; Z.append(p); z = h
-        return B[0][0], S[z][1], Z[::-1]
+        for h, pz in reversed(hist):                                                        # обратный ход
+            Z.append(tuple(pz[z].tolist())); z = int(h[z])
+        return float(c[0]), A0[z].tolist(), Z[::-1]
 
     def spread(lab0, Z):
         lab = np.full(nC, -1); lab[:K] = lab0; P = {l: [] for l in range(K)}
@@ -387,7 +393,7 @@ def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, cap=400.0):
     rng = np.random.default_rng(0); best = None; big = np.flatnonzero(w >= np.quantile(w[w > 0], .3)) if (w > 0).any() else np.arange(nC)
     for sd in range(seeds):
         if sd == 0:                                                                        # начало 1: только местные переходы
-            c, l0, Z = decode(np.zeros((K, F.shape[1])))
+            c, l0, Z = decode(np.zeros((K, F.shape[1])), sym=True)
         else:                                                                              # остальные: k-средних++ по цепочкам
             q = [int(rng.choice(big, p=w[big] / w[big].sum()))]
             for _ in range(K - 1):
