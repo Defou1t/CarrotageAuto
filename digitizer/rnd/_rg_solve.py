@@ -1,0 +1,161 @@
+r"""_rg_solve.py — §6.411 ШАГ 2: K путей трека сразу по кускам туши. Поток минимальной стоимости + разбор слияний.
+
+  _rg_solve.py [--lam 30] [--restart 6] [--pair hand|gbm|oracle] [--link gbm|oracle]
+"""
+import sys, argparse, json, pickle, time
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
+from pathlib import Path
+from multiprocessing import Pool
+import numpy as np
+from _rungraph import OUT, slots_of, sheets_of, TS
+
+FE = OUT / "feats"
+BIN = 25
+
+
+def link_prob(recs, seed=0):
+    """вероятность связи для каждого листа — модель, не видевшая его скважину"""
+    from sklearn.ensemble import HistGradientBoostingClassifier as H
+    W = sorted({r["well"] for r in recs}); fo = {w: i % 5 for i, w in enumerate(np.random.default_rng(seed).permutation(W))}; out = [None] * len(recs)
+    for k in range(5):
+        X = np.concatenate([r["F"] for r in recs if fo[r["well"]] != k]); y = np.concatenate([r["lab"] for r in recs if fo[r["well"]] != k])
+        m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(X, y)
+        for q, r in enumerate(recs):
+            if fo[r["well"]] == k:
+                out[q] = m.predict_proba(r["F"])[:, 1] if len(r["F"]) else np.zeros(0)
+    return out
+
+
+def flow(r, p, lam, restart):
+    """→ (потоки кусков, связи с потоком [(i, j, m)]; j = −1 — конец, i = −1 — начало; узлы ≥ N — «разрыв» по строкам)"""
+    from scipy.optimize import linprog
+    from scipy.sparse import coo_matrix
+    T, IJ, K = r["T"], r["IJ"], r["k"]; N = len(T); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); L = Y1 - Y0 + 1
+    nb = r["H"] // BIN + 2; hub = lambda b: N + b; M = N + nb
+    src, dst, c, ub = [], [], [], []
+    add = lambda i, j, w, u: (src.append(i), dst.append(j), c.append(w), ub.append(u))
+    for (i, j), q in zip(IJ, p): add(int(i), int(j), lam * -np.log(np.clip(q, 1e-4, 1)), K)
+    for i in range(N):
+        add(i, hub(int(-(-Y1[i] // BIN))), lam * restart, K); add(hub(int(Y0[i] // BIN)), i, 0.0, K)
+        add(-1, i, 0.0, K); add(i, -1, 0.0, K)
+    for b in range(nb - 1): add(hub(b), hub(b + 1), 0.0, K)
+    src, dst, c, ub = map(np.array, (src, dst, c, ub)); A = len(src)
+    pbar = np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); n1 = A + np.arange(N); n2 = A + N + np.arange(N)
+    cost = np.concatenate([c, -L * pbar, .02 * L]); up = np.concatenate([ub, np.ones(N), np.full(N, K)])
+    ro, co, va = [], [], []
+    inn = np.flatnonzero(dst >= 0); ou = np.flatnonzero(src >= 0)
+    ro += [dst[inn], M + src[ou]]; co += [inn, ou]; va += [np.ones(len(inn)), np.ones(len(ou))]             # вход(i) − f(i) = 0; выход(i) − f(i) = 0
+    for v in (n1, n2):
+        ro += [np.arange(N), M + np.arange(N)]; co += [v, v]; va += [-np.ones(N), -np.ones(N)]
+    hb = np.arange(N, M)                                                                                  # у «разрыва»: вход − выход = 0
+    io = np.isin(dst, hb); oo = np.isin(src, hb); ro_h = np.concatenate([dst[io], src[oo]]); co_h = np.concatenate([np.flatnonzero(io), np.flatnonzero(oo)])
+    va_h = np.concatenate([np.ones(io.sum()), -np.ones(oo.sum())]); RO, CO, VA = np.concatenate(ro), np.concatenate(co), np.concatenate(va)
+    kp = ~((RO >= N) & (RO < M)) & ~(RO >= M + N); RO, CO, VA = RO[kp], CO[kp], VA[kp]
+    RO = np.concatenate([RO, ro_h, np.full((src == -1).sum(), 2 * M)]); CO = np.concatenate([CO, co_h, np.flatnonzero(src == -1)]); VA = np.concatenate([VA, va_h, np.ones((src == -1).sum())])
+    b = np.zeros(2 * M + 1); b[2 * M] = K
+    use = np.unique(RO); mp = np.full(2 * M + 1, -1); mp[use] = np.arange(len(use))
+    R = linprog(cost, A_eq=coo_matrix((VA, (mp[RO], CO)), shape=(len(use), len(cost))).tocsr(), b_eq=b[use], bounds=np.stack([np.zeros(len(cost)), up], 1), method="highs")
+    f = np.round(R.x[:A]).astype(int); s = np.flatnonzero(f > 0)
+    return [(int(src[q]), int(dst[q]), int(f[q])) for q in s], N
+
+
+def hand_cost(mem, xe, se, b, dy):
+    """чем продолжение не похоже на пришедшую линию: ход + стиль"""
+    ext = min(abs(b["x"] - xe - np.clip(se, -40, 40) * max(dy, 0)), abs(b["x"] - xe), 80.0)
+    return ext / 10 + np.abs(mem["col"] - b["col"]).max() / 15 + abs(np.log((mem["rough"] + .1) / (b["rough"] + .1))) + abs(np.log((mem["amp"] + .1) / (b["amp"] + .1))) + abs(mem["w"] - b["w"]) / 4
+
+
+def untangle(r, fl, N, pair):
+    """поток → K путей (списки узлов); на общем узле пришедшие и уходящие спариваются по непохожести"""
+    from scipy.optimize import linear_sum_assignment as lsa
+    T, E, B, own = r["T"], r["E"], r["B"], r["own"]; out, st = {}, []
+    for i, j, m in fl:
+        if i == -1: st += [j] * m
+        else: out.setdefault(i, []).extend([j] * m)
+    key = lambda v: (T[v]["y0"], 1) if v < N else ((v - N) * BIN, 0)
+    paths = [[] for _ in st]; at = {}
+    for k, j in enumerate(st): at.setdefault(j, []).append(k)
+    import heapq
+    hp = [(key(j), j) for j in at]; heapq.heapify(hp); done = set(); mem = [None] * len(st)
+    while hp:
+        _, v = heapq.heappop(hp)
+        if v in done: continue
+        done.add(v); ks = at.pop(v); go = out.get(v, [])
+        if v < N:
+            for k in ks:
+                if len(ks) == 1 and (len(T[v]["c"]) >= 15 or mem[k] is None): mem[k] = dict(E[v], y1=T[v]["y1"], own=own[v])
+                paths[k].append(v)
+        if len(ks) > 1 and len(set(go)) > 1:
+            C = np.zeros((len(ks), len(go)))
+            for a, k in enumerate(ks):
+                for q, j in enumerate(go):
+                    if j < 0 or j >= N or mem[k] is None: C[a, q] = 6.0; continue
+                    if pair == "oracle": C[a, q] = 0.0 if mem[k]["own"] & own[j] else 5.0
+                    else: C[a, q] = hand_cost(mem[k], mem[k]["x"], mem[k]["s"], B[j], T[j]["y0"] - mem[k]["y1"])
+            ra, cq = lsa(C); nx = {ks[a]: go[q] for a, q in zip(ra, cq)}
+        else: nx = dict(zip(ks, go))
+        for k, j in nx.items():
+            if j >= 0: at.setdefault(j, []).append(k); heapq.heappush(hp, (key(j), j))
+    return paths
+
+
+def coords(r, path, shared):
+    """путь → {строка листа: x}; внутри общего куска линия идёт от места входа к месту выхода"""
+    T, y0, x0 = r["T"], r["y0"], r["x0"]; out = {}
+    for q, v in enumerate(path):
+        t = T[v]; c = t["c"]; n = len(c)
+        if shared.get(v, 1) > 1:
+            xa = T[path[q - 1]]["c"][-1] if q else c[0]; xb = T[path[q + 1]]["c"][0] if q + 1 < len(path) else c[-1]
+            if n <= 12: c = np.clip(np.linspace(xa, xb, n), t["a"], t["b"])
+            else:
+                w0, w1 = max(1, t["b"][0] - t["a"][0]), max(1, t["b"][-1] - t["a"][-1])
+                c = t["a"] + np.linspace(np.clip((xa - t["a"][0]) / w0, 0, 1), np.clip((xb - t["a"][-1]) / w1, 0, 1), n) * (t["b"] - t["a"])
+        for k in range(n):
+            if t["y0"] + k + y0 not in out: out[t["y0"] + k + y0] = float(c[k]) + x0
+    return out
+
+
+def solve_one(job):
+    from extract_nlgx import extract
+    from _multi_replica_probe import dense
+    from _cand_ceiling import _tree, dense_tr
+    from _line_choice_scan import honest_d
+    f, p, a = job; r = pickle.load(open(f, "rb")); t0 = time.time()
+    if a["link"] == "oracle": p = np.where(r["lab"], .98, .002)
+    fl, N = flow(r, p, a["lam"], a["restart"]); P = untangle(r, fl, N, a["pair"]); sh = {}
+    for q in P:
+        for v in q: sh[v] = sh.get(v, 0) + 1
+    D = [dense_tr(c) for c in (coords(r, q, sh) for q in P) if len(c) >= 50]; TR = [_tree(d) for d in D]
+    n = next(q for q in sheets_of(str(TS / "segpath_sheets60.txt")) if q.name == r["sheet"]); G = {c["name"]: dense(c) for c in extract(str(n))["curves"]}; res = []
+    for nm, s in slots_of(r["sheet"]).items():
+        g = G.get(nm)
+        if s[1] != r["track"] or not s[4] or not g or len(g) < 50: continue
+        tg = _tree(g); h = [honest_d(D[k], TR[k], g, tg) for k in range(len(D))]; b = min(h, key=lambda q: (not q[0], q[2])) if h else (False, 0, 99)
+        res.append((r["sheet"], r["track"], nm, bool(s[0]), bool(b[0]), float(b[1]), float(b[2])))
+    if a.get("save"): pickle.dump([pack(d) for d in D], open(OUT / a["save"] / (Path(f).stem + ".pkl"), "wb"), protocol=4)
+    return res, time.time() - t0
+
+
+def pack(tr):
+    return np.fromiter(tr.keys(), np.int64, len(tr)), np.fromiter(tr.values(), np.float64, len(tr))
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("--lam", type=float, nargs="+", default=[30.0]); ap.add_argument("--restart", type=float, default=6.0)
+    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); a = ap.parse_args(); t0 = time.time()
+    fs = sorted(FE.glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; PR = link_prob(recs)
+    from sklearn.metrics import roc_auc_score
+    print(f"связь вне скважины: AUC {roc_auc_score(np.concatenate([r['lab'] for r in recs]), np.concatenate(PR)):.4f}; {time.time() - t0:.0f} с")
+    if a.save: (OUT / a.save).mkdir(parents=True, exist_ok=True)
+    with Pool(8) as pool:
+        for lam in a.lam:
+            jobs = sorted([(str(f), p, dict(vars(a), lam=lam)) for f, p in zip(fs, PR)], key=lambda j: -len(j[1])); R = list(pool.imap_unordered(solve_one, jobs))
+            X = [x for r, _ in R for x in r]; h = lambda had: [x[4] for x in X if x[3] == had]
+            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
+                  f"контроль {sum(h(True))}/{len(h(True))} = {np.mean(h(True)):.1%}; {time.time() - t0:.0f} с")
+            json.dump(X, open(OUT / f"solve_{a.link}_{a.pair}_{lam:g}.json", "w", encoding="utf-8"), ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()
