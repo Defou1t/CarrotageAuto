@@ -19,8 +19,8 @@ from pathlib import Path
 import numpy as np
 
 SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
-OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3,
-           sets=((0, 1), (1, 1), (0, 0)))                                                   # решения: (лишних путей сверх K, связи внахлёст разрешены) — вместе находят больше
+OPT = dict(lam=5.0, restart=60.0, eta=4.0, sweeps=3,
+           sets=((0, 1, 15.0), (1, 1, 4.0), (0, 0, 4.0)))                                   # решения: (лишних путей сверх K, связи внахлёст разрешены, T отпечатка: меньше — больше доверия)
 NF = 35                                                                                    # признаков у связи (до разностей отпечатков)
 _CK = {}
 
@@ -508,9 +508,9 @@ def solve(r, mods, opt=OPT):
     if not len(r["T"]) or not len(r["IJ"]):
         return []
     m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; L = np.array([len(t["c"]) for t in r["T"]], float); out = []
-    loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=opt["temp"])
-    for s, (more, over) in enumerate(opt["sets"]):
-        u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
+    loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L)
+    for s, (more, over, temp) in enumerate(opt["sets"]):
+        sm["T"] = temp; u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
         if not u.any():
             continue
         q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; fl, N = flow(q, pq, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc)

@@ -294,7 +294,7 @@ def cmd_solve(a):
     from multiprocessing import Pool
     from auto.joint_trace import OPT
     F = fold_of(); W = json.loads((ALL / "wells.json").read_text(encoding="utf-8")); a.out = a.out or a.name; d = ALL / "paths" / a.out; d.mkdir(parents=True, exist_ok=True); T0 = time.time(); hA = {l.strip() for l in (TS / "holdoutA_sheets.txt").read_text(encoding="utf-8").splitlines()}
-    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(out=a.out, opt=dict(OPT, lam=a.lam, restart=a.restart, temp=a.temp, eta=a.eta, sweeps=a.sweeps)); R = []; n = 0
+    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(out=a.out, opt=dict(OPT, lam=a.lam, restart=a.restart, eta=a.eta, sweeps=a.sweeps, sets=tuple((k, o, a.temp or t) for k, o, t in OPT["sets"]))); R = []; n = 0
     if a.limit: fs = [fs[int(i)] for i in np.linspace(0, len(fs) - 1, a.limit)]
     print(f"треков к решению {len(fs)}")
     with Pool(a.procs) as p:
@@ -311,5 +311,5 @@ def cmd_solve(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["maps", "feats", "over", "embed", "models", "solve"]); ap.add_argument("--shard", default="0/1"); ap.add_argument("--procs", type=int, default=6); ap.add_argument("--name", default="rn34"); ap.add_argument("--per", type=int, default=110); ap.add_argument("--rev", action="store_true"); ap.add_argument("--links", type=int, default=12000); ap.add_argument("--out", default=""); ap.add_argument("--lam", type=float, default=5.0)
-    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=15.0); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
+    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=0.0, help="одно T на все решения (0 — как в auto.joint_trace.OPT)"); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
     {"maps": cmd_maps, "feats": cmd_feats, "over": cmd_over, "embed": cmd_embed, "models": cmd_models, "solve": cmd_solve}[a.cmd](a)
