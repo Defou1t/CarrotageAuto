@@ -87,7 +87,7 @@ def cmd_train(a):
     if a.fold == "test":
         from _trk import eval_wells
         W = eval_wells()[0]; ok = lambda w: w not in W
-    else: ok = lambda w: folds.get(w) != int(a.fold)
+    else: ok = lambda w: folds.get(w, 5) != int(a.fold)                                   # 5 — скважины вне folds.json (сорт A)
     D = [d for d in load_all(fs) if ok(d[1])]; name = a.name or f"{a.net}_{a.fold}"; EM.mkdir(parents=True, exist_ok=True); f = EM / f"{name}.pt"; torch.manual_seed(0); rng = np.random.default_rng(0)
     net = Net(a.net).cuda().to(memory_format=torch.channels_last); opt = torch.optim.AdamW([dict(params=net.b.parameters(), lr=a.lr * (.3 if a.net != "scratch" else 1)), dict(params=[p for n, p in net.named_parameters() if not n.startswith("b.")], lr=a.lr)], weight_decay=.02)
     st = max(1, len(D) * a.per // a.bs); tot = st * a.epochs; sch = torch.optim.lr_scheduler.LambdaLR(opt, lambda k: min(1, (k + 1) / 200) * .5 * (1 + np.cos(np.pi * min(1, k / tot)))); sc = torch.amp.GradScaler(); e0 = 0
@@ -143,7 +143,7 @@ def cmd_apply(a):
     from _rungraph import MAPS, OUT
     FO = json.loads((SEG / "folds.json").read_text(encoding="utf-8")); NN = {}; d = OUT / "emb_vec" / a.name; d.mkdir(parents=True, exist_ok=True); t0 = time.time(); n = 0
     def net_of(w):
-        q = f"{a.name}_{FO.get(w, 0)}" if a.fold == "all" else a.name
+        q = f"{a.name}_{FO.get(w, 5)}" if a.fold == "all" else a.name
         if q not in NN: NN[q] = load_emb(q)
         return NN[q]
     rd = lambda f: (lambda r: (f, r["T"], np.load(MAPS / (f.stem + ".npz"))["rgb"], r["well"]))(pickle.load(open(f, "rb")))
@@ -162,7 +162,7 @@ def cmd_eval(a):
     from _rg_events import src
     FO = json.loads((SEG / "folds.json").read_text(encoding="utf-8")); NN = {}
     def net_of(w):                                                                         # --fold all: сеть, не видевшая эту скважину
-        q = f"{a.name}_{FO.get(w, 0)}" if a.fold == "all" else a.name
+        q = f"{a.name}_{FO.get(w, 5)}" if a.fold == "all" else a.name
         if q not in NN: NN[q] = load_emb(q)
         return NN[q]
     D, SH, C4 = [], [], []; t0 = time.time()

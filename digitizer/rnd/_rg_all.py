@@ -19,6 +19,7 @@ from _segpath_var import sheet_dir, TS, SEG
 ALL = TS / "rungraph" / "all"
 MAPS = ALL / "maps"
 PAD = 24
+UNK = 5                                                    # фолд скважин вне folds.json (сорт A): своя сеть и модели, не видевшие ни одной из них
 
 
 def slot_recs():
@@ -129,6 +130,13 @@ def cmd_feats(a):
     print(f"треков {n}, кусков {k}, {time.time() - T0:.0f} с\n=== RGFEATS DONE ===")
 
 
+def wait_net(name, k):
+    """сеть фолда должна быть доучена: снимок пишется каждую эпоху, и недоученную брать нельзя"""
+    go = TS / "rungraph" / "emb" / "GO.txt"; lg = TS / "rungraph" / f"chain_train_{k}.log"
+    if go.exists() and go.read_text(encoding="utf-8").split()[0] == name:
+        while not (lg.exists() and ("DONE ===" in lg.read_text(encoding="utf-8") or "готово " in lg.read_text(encoding="utf-8"))): time.sleep(10)
+
+
 def cmd_embed(a):
     from concurrent.futures import ThreadPoolExecutor
     from _rg_emb import load_emb, embed
@@ -139,8 +147,8 @@ def cmd_embed(a):
     with ThreadPoolExecutor(2) as ex:
         q = [ex.submit(rd, f) for f in fs[:3]]; k = 3; n = 0
         while q:
-            f, w, T, rgb = q.pop(0).result(); fo = folds.get(w, 0)
-            if fo not in nets: nets[fo] = load_emb(f"{a.name}_{fo}")
+            f, w, T, rgb = q.pop(0).result(); fo = folds.get(w, UNK)
+            if fo not in nets: wait_net(a.name, fo); nets[fo] = load_emb(f"{a.name}_{fo}")
             v = embed(nets[fo], rgb, T) if T else np.zeros((0, 64), np.float32); np.save(d / (f.stem + ".tmp.npy"), v); (d / (f.stem + ".tmp.npy")).replace(d / (f.stem + ".npy")); n += 1
             if k < len(fs): q.append(ex.submit(rd, fs[k])); k += 1
             if n % 50 == 0: print(f"  {n} / {len(fs)}, {time.time() - T0:.0f} с")
@@ -188,11 +196,11 @@ def cmd_models(a):
     fs = sorted(f.stem for f in (ALL / "feats").glob("*.pkl") if (ALL / "emb" / a.name / (f.stem + ".npy")).exists())
     if W is None or any(s not in W for s in fs):
         src = {sheet_dir(q): q.parent.parent.name for q in Path(r"F:\nds\projects\Archive").glob("*/wlg/*.nlgx")}; W = {s: src.get(s.rsplit("__t", 1)[0], "") for s in fs}; (ALL / "wells.json").write_text(json.dumps(W, ensure_ascii=False), encoding="utf-8")
-    fo = {s: F.get(W[s], 0) for s in fs}; rng = np.random.default_rng(0); pick = {k: [str(s) for s in rng.permutation([s for s in fs if fo[s] == k])[:a.per]] for k in range(5)}
+    fo = {s: F.get(W[s], UNK) for s in fs}; rng = np.random.default_rng(0); pick = {k: [str(s) for s in rng.permutation([s for s in fs if fo[s] == k])[:a.per]] for k in range(6)}
     with Pool(a.procs) as p: G = dict(x for x in p.imap_unordered(train_part, [(s, a.name, a.links, 400, 60) for v in pick.values() for s in v]) if x[1] is not None)
     print(f"треков {len(G)}, связей {sum(len(v[1]) for v in G.values()) / 1e6:.1f} млн, пар {sum(len(v[3]) for v in G.values())}, слияний {sum(len(v[4]) for v in G.values()) // 4}; {time.time() - T0:.0f} с"); au, ai, al = [], [], []
-    for k in range(5):
-        tr = [s for q in range(5) if q != k for s in pick[q] if s in G]; te = [s for s in pick[k] if s in G]; c = lambda i, L: np.concatenate([G[s][i] for s in L])
+    for k in range(6):
+        tr = [s for q in range(6) if q != k for s in pick[q] if s in G]; te = [s for s in pick[k] if s in G]; c = lambda i, L: np.concatenate([G[s][i] for s in L])
         m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(c(0, tr), c(1, tr)); X, y = c(2, tr), c(3, tr); s = X.mean(0) + 1e-6; w = np.zeros(10); act = list(range(10))
         while act:                                                                          # веса метрики неотрицательны
             q = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
@@ -259,7 +267,7 @@ def cmd_solve(a):
     if a.limit: fs = [fs[int(i)] for i in np.linspace(0, len(fs) - 1, a.limit)]
     print(f"треков к решению {len(fs)}")
     with Pool(a.procs) as p:
-        for s, x, st, sec in p.imap_unordered(solve_track, [(s, a.name, F.get(W[s], 0), opt) for s in fs]):
+        for s, x, st, sec in p.imap_unordered(solve_track, [(s, a.name, F.get(W[s], UNK), opt) for s in fs]):
             n += 1
             if isinstance(x, str): print("  ПРОПУСК", s[:50], x[:140])
             else: R += x
