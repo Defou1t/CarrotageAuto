@@ -62,7 +62,7 @@ def batch(D, idx, rng, ex, aug=True):
         it = D[q]; n = len(it[2]); a, b = rng.choice(n, 2, replace=False); return [crop(it, a), crop(it, b)]
     P = [c for r in ex.map(one, idx) for c in r]; X = np.stack([p[0] for p in P]); M = np.stack([p[1] for p in P]); O = np.full((len(P), MP), -1)
     for k, p in enumerate(P):
-        n = len(p[2]); ln = np.bincount(M[k].ravel(), minlength=n + 1)[1:n + 1]; ok = np.flatnonzero((p[2] >= 0) & (ln >= 60)); ok = ok[np.argsort(-ln[ok])][:MP]; mp = np.zeros(n + 1, np.int64); mp[ok + 1] = np.arange(1, len(ok) + 1); M[k] = mp[M[k]]; O[k, :len(ok)] = p[2][ok]
+        n = len(p[2]); ln = np.bincount(M[k].ravel(), minlength=n + 1)[1:n + 1]; ok = np.flatnonzero((p[2] >= 0) & (ln >= 60)); al = np.flatnonzero((p[2] == -1) & (ln >= 150)); al = al[np.argsort(-ln[al])][:16]; ok = np.concatenate([ok[np.argsort(-ln[ok])], al])[:MP]; mp = np.zeros(n + 1, np.int64); mp[ok + 1] = np.arange(1, len(ok) + 1); M[k] = mp[M[k]]; q = p[2][ok].astype(np.int64); q[q == -1] = 1000 + np.arange((q == -1).sum()) + 100 * k; O[k, :len(ok)] = q
     return torch.from_numpy(X.copy()), torch.from_numpy(M), torch.from_numpy(O)
 
 
@@ -77,7 +77,7 @@ def weights(M, n=MP):
 def loss_of(e, own, t=.1):
     """контраст внутри трека: e — B×2MP×d"""
     B = e.shape[0]; S = torch.einsum("bid,bjd->bij", e, e) / t; v = own >= 0; eye = torch.eye(e.shape[1], device=e.device, dtype=torch.bool)[None]; al = v[:, :, None] & v[:, None] & ~eye; pos = al & (own[:, :, None] == own[:, None])
-    lp = S.float() - torch.logsumexp(S.float().masked_fill(~al, -1e4), -1, keepdim=True); hs = pos.any(-1) & (al & ~pos).any(-1); l = -(lp.masked_fill(~pos, 0).sum(-1) / pos.sum(-1).clamp_min(1)); return l[hs].mean() if hs.any() else e.sum() * 0
+    lp = S.float() - torch.logsumexp(S.float().masked_fill(~al, -1e4), -1, keepdim=True); hs = pos.any(-1) & (al & ~pos).any(-1) & (own < 1000)                    # чужая тушь — только противник, не опора; l = -(lp.masked_fill(~pos, 0).sum(-1) / pos.sum(-1).clamp_min(1)); return l[hs].mean() if hs.any() else e.sum() * 0
 
 
 def cmd_train(a):

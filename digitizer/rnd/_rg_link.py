@@ -31,17 +31,18 @@ def style(t, P, rgb, tail, n=250):
                 rough=float(d2.mean()), amp=float(d1.mean()), p=float(P[yy, ci].mean() / 255))
 
 
-def build(job):
-    path, a_low, fdir = job
-    from extract_nlgx import extract
-    from _multi_replica_probe import dense
+def vec(T, rgb):
+    """ручной отпечаток куска: средний цвет всей ширины линии (3) и его разброс (3), ширина, шероховатость, размах — разом по всем точкам туши"""
+    if not T: return np.zeros((0, 9), np.float32)
+    n = np.array([len(t["c"]) for t in T]); a, b = np.concatenate([t["a"] for t in T]), np.concatenate([t["b"] for t in T]); y = np.concatenate([np.arange(t["y0"], t["y1"] + 1) for t in T]); w = b - a + 1; e = np.cumsum(w); s = e - w
+    X = rgb[np.repeat(y, w), np.repeat(a - s, w) + np.arange(e[-1])].astype(np.float32); cut = np.concatenate([[0], np.cumsum(n)[:-1]]); c0 = s[cut]; N = np.add.reduceat(w, cut)[:, None]
+    m = np.add.reduceat(X, c0, axis=0) / N; q = np.add.reduceat(X ** 2, c0, axis=0) / N; r = np.array([[t["w"].mean(), np.log((np.abs(np.diff(t["c"], 2)).mean() if len(t["c"]) > 2 else 0) + .1), np.log((np.abs(np.diff(t["c"])).mean() if len(t["c"]) > 1 else 0) + .1)] for t in T])
+    return np.concatenate([m, np.sqrt(np.maximum(q - m ** 2, 0)), r], 1).astype(np.float32)
+
+
+def core(P, rgb, G, ED, K, y0, x0, a_low=0.0):
+    """куски, связи с признаками, метки по эталону (G может быть пуст) — общее для стенда и всех листов"""
     from _rg_core import tracklets, owners
-    from decode_levels import build_family
-    z = np.load(path); P, rgb = z["P"], z["rgb"]; y0, x0, tr = int(z["y0"]), int(z["x0"]), int(z["track"]); nm = str(z["sheet"]); K = int(z["k"])
-    n = next(q for q in sheets_of(str(TS / "segpath_sheets60.txt")) if q.name == nm); mt = extract(str(n))
-    S = slots_of(nm); G = {c["name"]: dense(c) for c in mt["curves"] if c["name"] in S and S[c["name"]][1] == tr}
-    ED = np.array(sorted({float(v) - x0 for c in mt["curves"] if c["name"] in S and S[c["name"]][1] == tr for a in build_family(mt, c)
-                          for v in (a["x_left"], a["x_right"]) if v is not None} or {24.0, P.shape[1] - 24.0}))
     import cv2
     P5 = cv2.dilate(P, np.ones((5, 5), np.uint8)).astype(np.float32) / 255; g0 = rgb.min(2); sm = cv2.resize(g0, None, fx=1 / 8, fy=1 / 8, interpolation=cv2.INTER_AREA)
     pap = cv2.resize(cv2.medianBlur(sm, 21), (g0.shape[1], g0.shape[0])); D5 = cv2.dilate(cv2.subtract(pap, g0), np.ones((3, 3), np.uint8)).astype(np.float32)
@@ -104,7 +105,23 @@ def build(job):
             if nx: m = min(Y0[j] for j in nx); first[(i, g)] = {j for j in nx if Y0[j] <= m + 3}
     for q, (i, j) in enumerate(IJ):
         lab[q] = any(j in first.get((i, g), ()) for g in own[i] & own[j])
-    rec = dict(sheet=nm, track=tr, k=K, y0=y0, x0=x0, H=P.shape[0], T=T, E=E, B=B, own=own, IJ=IJ, F=F, lab=lab, well=n.parent.parent.name, ED=ED)
+    return dict(k=K, y0=y0, x0=x0, H=P.shape[0], T=T, E=E, B=B, own=own, IJ=IJ, F=F, lab=lab, ED=ED, V=vec(T, rgb), first=first)
+
+
+def edges(mt, names, W, x0):
+    """края шкал слотов трека (координаты карты): там бывает перенос линии"""
+    from decode_levels import build_family
+    return np.array(sorted({float(v) - x0 for c in mt["curves"] if c["name"] in names for a in build_family(mt, c) for v in (a["x_left"], a["x_right"]) if v is not None} or {24.0, W - 24.0}))
+
+
+def build(job):
+    from extract_nlgx import extract
+    from _multi_replica_probe import dense
+    path, a_low, fdir = job
+    z = np.load(path); P, rgb = z["P"], z["rgb"]; y0, x0, tr = int(z["y0"]), int(z["x0"]), int(z["track"]); nm = str(z["sheet"])
+    n = next(q for q in sheets_of(str(TS / "segpath_sheets60.txt")) if q.name == nm); mt = extract(str(n)); S = slots_of(nm); names = {k for k, s in S.items() if s[1] == tr}
+    G = {c["name"]: dense(c) for c in mt["curves"] if c["name"] in names}; rec = core(P, rgb, G, edges(mt, names, P.shape[1], x0), int(z["k"]), y0, x0, a_low); first = rec.pop("first"); rec.update(sheet=nm, track=tr, well=n.parent.parent.name)
+    T, IJ, lab, N = rec["T"], rec["IJ"], rec["lab"], len(rec["T"])
     fd = OUT / fdir; fd.mkdir(parents=True, exist_ok=True); pickle.dump(rec, open(fd / (Path(path).stem + ".pkl"), "wb"), protocol=4)
     tru = sum(1 for (i, g) in first); hit = sum(1 for (i, g), s in first.items() if any(int(j) in s for j in IJ[IJ[:, 0] == i, 1])) if len(IJ) else 0
     return Path(path).stem, N, len(IJ), int(lab.sum()), tru, hit

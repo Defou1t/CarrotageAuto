@@ -77,3 +77,16 @@ def owners(T, G, y0, x0, tol=3.0, need=0.7):
                 s.add(nm)
         out.append(s)
     return out
+
+
+def aliens(T, own, G, y0, x0, far=12.0, need=0.9):
+    """чужая тушь: кусок ничей, и у ≥ need его строк до ближайшей кривой эталона дальше far px (остальные ничьи — сомнительные)"""
+    out = np.zeros(len(T), bool)
+    for i, t in enumerate(T):
+        if own[i]:
+            continue
+        k = np.arange(0, len(t["c"]), max(1, len(t["c"]) // 60)); n = 0
+        for q in k:
+            y = t["y0"] + int(q) + y0; n += all(g.get(y) is None or not (t["a"][q] + x0 - far <= g[y] <= t["b"][q] + x0 + far) for g in G.values())
+        out[i] = n >= need * len(k)
+    return out
