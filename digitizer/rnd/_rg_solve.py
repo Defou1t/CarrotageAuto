@@ -60,6 +60,61 @@ def flow(r, p, lam, restart):
     return [(int(src[q]), int(dst[q]), int(f[q])) for q in s], N
 
 
+def folds_of(recs, seed=0):
+    W = sorted({r["well"] for r in recs}); return {w: i % 5 for i, w in enumerate(np.random.default_rng(seed).permutation(W))}
+
+
+def loc_feats(r, i, j):
+    """признаки местного перехода «кусок до слияния → кусок после»: ход + вид"""
+    e, b = r["E"][i], r["B"][j]; dy = max(r["T"][j]["y0"] - r["T"][i]["y1"], 0); dx = b["x"] - e["x"]; c = lambda s: np.clip(s, -40, 40); u, v = r["V"][i], r["V"][j]
+    return [min(abs(dx - c(e["s"]) * dy), abs(dx - c(b["s"]) * dy), abs(dx)), abs(dx), abs(dx - c(e["sl"]) * dy), abs(e["s"] - b["s"]), abs(e["sl"] - b["sl"]), dy, float(np.linalg.norm(u[:3] - v[:3])), float(np.abs(u[:3] - v[:3]).max()),
+            float(abs((u[0] - u[2]) - (v[0] - v[2]))), float(np.linalg.norm(u[3:6] - v[3:6])), abs(u[6] - v[6]), abs(u[7] - v[7]), abs(u[8] - v[8]), min(len(r["T"][i]["c"]), 300), min(len(r["T"][j]["c"]), 300)]
+
+
+def merges(r, cap=400):
+    """слияния по эталону: (a1, b1, a2, b2) — переходы двух кривых, пересекающиеся по строкам"""
+    T, own = r["T"], r["own"]; by = {}
+    for i, o in enumerate(own):
+        if len(o) == 1 and len(T[i]["c"]) >= 12: by.setdefault(next(iter(o)), []).append(i)
+    tr = {}
+    for g, v in by.items():
+        L = []
+        for i in sorted(v, key=lambda i: T[i]["y0"]):
+            if not L or T[i]["y0"] >= T[L[-1]]["y1"] - 4: L.append(i)
+        tr[g] = [(i, j) for i, j in zip(L, L[1:]) if 0 <= T[j]["y0"] - T[i]["y1"] + 4 <= 304]
+    n = sorted(tr); X = [(a1, b1, a2, b2) for p, A in enumerate(n) for B in n[p + 1:] for a1, a2 in tr[A] for b1, b2 in tr[B] if T[b2]["y0"] >= T[a1]["y1"] - 4 and T[b1]["y1"] <= T[a2]["y0"] + 4]
+    return X if len(X) <= cap else [X[k] for k in np.random.default_rng(0).permutation(len(X))[:cap]]
+
+
+def ident_models(recs, seed=0):
+    """вне скважины: веса метрики отпечатка (та же линия — другая, пары кусков трека на любом расстоянии) и модель местного перехода"""
+    from sklearn.ensemble import HistGradientBoostingClassifier as H
+    from sklearn.linear_model import LogisticRegression as LR
+    from sklearn.metrics import roc_auc_score
+    fo = folds_of(recs, seed); D = []; rng = np.random.default_rng(1)
+    for r in recs:
+        S = [i for i, o in enumerate(r["own"]) if len(o) == 1 and len(r["T"][i]["c"]) >= 15]; g = [next(iter(r["own"][i])) for i in S]; X, y = [], []
+        if len(set(g)) >= 2:
+            for a, b in rng.integers(0, len(S), (1500, 2)):
+                if a != b: X.append((r["V"][S[a]] - r["V"][S[b]]) ** 2); y.append(g[a] != g[b])
+        M = merges(r); D.append((np.array(X).reshape(-1, 9), np.array(y, bool), M, np.array([loc_feats(r, i, j) for a1, b1, a2, b2 in M for i, j in ((a1, a2), (b1, b2), (a1, b2), (b1, a2))]).reshape(-1, 15)))
+    out = [None] * len(recs); P, Y, ok = [], [], []
+    for k in range(5):
+        tr = [q for q, r in enumerate(recs) if fo[r["well"]] != k]; X = np.concatenate([D[q][0] for q in tr]); y = np.concatenate([D[q][1] for q in tr]); s = X.mean(0) + 1e-6
+        w = np.zeros(9); act = list(range(9))                                                    # веса метрики неотрицательны: отрицательные выбрасываем
+        while act:
+            m = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
+            if (m.coef_[0] >= 0).all(): w[act] = m.coef_[0] / s[act]; break
+            act = [q for q, c in zip(act, m.coef_[0]) if c > 0]
+        Z = np.concatenate([D[q][3] for q in tr]); lz = np.tile([1, 1, 0, 0], len(Z) // 4); h = H(max_iter=200, learning_rate=.08, max_leaf_nodes=15, l2_regularization=1.0, random_state=0).fit(Z, lz)
+        for q, r in enumerate(recs):
+            if fo[r["well"]] == k:
+                out[q] = (w, h); P.append(D[q][0] @ w); Y.append(D[q][1])
+                if len(D[q][3]):
+                    c = -np.log(np.clip(h.predict_proba(D[q][3])[:, 1], 1e-4, 1)).reshape(-1, 4); ok += (c[:, 0] + c[:, 1] < c[:, 2] + c[:, 3]).tolist()
+    return out, roc_auc_score(np.concatenate(Y), np.concatenate(P)), float(np.mean(ok)), len(ok)
+
+
 def hand_cost(mem, xe, se, b, dy):
     """чем продолжение не похоже на пришедшую линию: ход + стиль"""
     ext = min(abs(b["x"] - xe - np.clip(se, -40, 40) * max(dy, 0)), abs(b["x"] - xe), 80.0)
@@ -123,7 +178,13 @@ def solve_one(job):
     from _line_choice_scan import honest_d
     f, p, a = job; r = pickle.load(open(f, "rb")); t0 = time.time(); r["k"] += a["kplus"]
     if a["link"] == "oracle": p = np.where(r["lab"], .98, .002)
-    fl, N = flow(r, p, a["lam"], a["restart"]); P = untangle(r, fl, N, a["pair"]); sh = {}
+    fl, N = flow(r, p, a["lam"], a["restart"]); sh = {}
+    if a["pair"] == "ident":
+        from _rg_ident import identify
+        w, h = a["mod"]; L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1))
+        P = identify(r, fl, N, dict(E=r["V"] * np.sqrt(w), L=L, T=a["temp"]), loc, w_id=a["wid"])
+    else:
+        P = untangle(r, fl, N, a["pair"])
     for q in P:
         for v in q: sh[v] = sh.get(v, 0) + 1
     D = [dense_tr(c) for c in (coords(r, q, sh) for q in P) if len(c) >= 50]; TR = [_tree(d) for d in D]
@@ -143,18 +204,21 @@ def pack(tr):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--lam", type=float, nargs="+", default=[30.0]); ap.add_argument("--restart", type=float, default=6.0)
-    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); ap.add_argument("--procs", default=5); ap.add_argument("--dir", default="feats"); ap.add_argument("--kplus", type=int, default=0); a = ap.parse_args(); t0 = time.time()
+    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); ap.add_argument("--procs", default=5); ap.add_argument("--dir", default="feats"); ap.add_argument("--kplus", type=int, default=0); ap.add_argument("--temp", type=float, default=60.0); ap.add_argument("--wid", type=float, default=1.0); a = ap.parse_args(); t0 = time.time()
     fs = sorted((OUT / a.dir).glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; PR = link_prob(recs)
     from sklearn.metrics import roc_auc_score
     print(f"связь вне скважины: AUC {roc_auc_score(np.concatenate([r['lab'] for r in recs]), np.concatenate(PR)):.4f}; {time.time() - t0:.0f} с")
+    MD = [None] * len(recs)
+    if a.pair == "ident":
+        MD, au, ac, n = ident_models(recs); print(f"вне скважины: отпечаток «та же линия» на любом расстоянии — AUC {au:.3f}; местный переход на слиянии верен {ac:.1%} из {n}; {time.time() - t0:.0f} с")
     if a.save: (OUT / a.save).mkdir(parents=True, exist_ok=True)
     with Pool(int(a.procs)) as pool:
         for lam in a.lam:
-            jobs = sorted([(str(f), p, dict(vars(a), lam=lam)) for f, p in zip(fs, PR)], key=lambda j: -len(j[1])); R = list(pool.imap_unordered(solve_one, jobs))
+            jobs = sorted([(str(f), p, dict(vars(a), lam=lam, mod=m)) for f, p, m in zip(fs, PR, MD)], key=lambda j: -len(j[1])); R = list(pool.imap_unordered(solve_one, jobs))
             X = [x for r, _ in R for x in r]; h = lambda had: [x[4] for x in X if x[3] == had]
-            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}, K+{a.kplus}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
+            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}{f" T{a.temp:g} w{a.wid:g}" if a.pair == "ident" else ""}, K+{a.kplus}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
                   f"контроль {sum(h(True))}/{len(h(True))} = {np.mean(h(True)):.1%}; {time.time() - t0:.0f} с")
-            json.dump(X, open(OUT / f"solve_{a.dir}_{a.link}_{a.pair}_{lam:g}_{a.restart:g}_k{a.kplus}.json", "w", encoding="utf-8"), ensure_ascii=False)
+            json.dump(X, open(OUT / f"solve_{a.dir}_{a.link}_{a.pair}_{lam:g}_{a.restart:g}_k{a.kplus}{f"_T{a.temp:g}_w{a.wid:g}" if a.pair == "ident" else ""}.json", "w", encoding="utf-8"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

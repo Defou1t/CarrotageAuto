@@ -20,15 +20,22 @@ MAPS = OUT / "maps"
 PAD = 24
 
 
+EXIF3 = ("B_Vol_110_RK", "Uger_98_Stk_Ps_1", "B_Vol_110_2_zv")        # кэш стенда собран без разворота EXIF, эталон — в развёрнутом: мерить нельзя
+
+
 def slots_of(name, cache={}):
-    """лист → {кривая: (есть честный кандидат в прод-пуле, трек, top_y, n_rows)}"""
+    """лист → {кривая: (есть честный кандидат в прод-пуле, трек, top_y, n_rows, есть эталон)}; трек — по полосе слота (прод знает её из шапки)"""
     if not cache:
-        T = pickle.load(open(TS / "_track_map.pkl", "rb"))
+        TR = json.loads((OUT / "tracks.json").read_text(encoding="utf-8"))
         for d in ("line_choice_r", "line_choice_out_r"):
             for f in (TS / d).glob("*.pkl"):
                 r = pickle.load(open(f, "rb"))
-                cache[r["sheet"]] = {s["name"]: (any(x.get("lab") and x["lab"][0] for x in s["cands"]), T.get(r["sheet"], {}).get(s["name"]),
-                                                 s["top_y"], s["n_rows"], bool(s.get("has_truth"))) for s in r["slots"]}
+                tr = TR.get(r["sheet"])
+                if tr is None or Path(r["sheet"]).stem in EXIF3:
+                    continue
+                own = lambda b: max(tr, key=lambda t: min(b[1], t[2]) - max(b[0], t[1]))[0]
+                cache[r["sheet"]] = {s["name"]: (any(x.get("lab") and x["lab"][0] for x in s["cands"]), own(s["band"]), s["top_y"], s["n_rows"], bool(s.get("has_truth")))
+                                     for s in r["slots"]}
     return cache.get(name, {})
 
 
