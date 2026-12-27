@@ -121,7 +121,7 @@ def solve_one(job):
     from _multi_replica_probe import dense
     from _cand_ceiling import _tree, dense_tr
     from _line_choice_scan import honest_d
-    f, p, a = job; r = pickle.load(open(f, "rb")); t0 = time.time()
+    f, p, a = job; r = pickle.load(open(f, "rb")); t0 = time.time(); r["k"] += a["kplus"]
     if a["link"] == "oracle": p = np.where(r["lab"], .98, .002)
     fl, N = flow(r, p, a["lam"], a["restart"]); P = untangle(r, fl, N, a["pair"]); sh = {}
     for q in P:
@@ -143,18 +143,18 @@ def pack(tr):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--lam", type=float, nargs="+", default=[30.0]); ap.add_argument("--restart", type=float, default=6.0)
-    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); a = ap.parse_args(); t0 = time.time()
-    fs = sorted(FE.glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; PR = link_prob(recs)
+    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); ap.add_argument("--procs", default=5); ap.add_argument("--dir", default="feats"); ap.add_argument("--kplus", type=int, default=0); a = ap.parse_args(); t0 = time.time()
+    fs = sorted((OUT / a.dir).glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; PR = link_prob(recs)
     from sklearn.metrics import roc_auc_score
     print(f"связь вне скважины: AUC {roc_auc_score(np.concatenate([r['lab'] for r in recs]), np.concatenate(PR)):.4f}; {time.time() - t0:.0f} с")
     if a.save: (OUT / a.save).mkdir(parents=True, exist_ok=True)
-    with Pool(8) as pool:
+    with Pool(int(a.procs)) as pool:
         for lam in a.lam:
             jobs = sorted([(str(f), p, dict(vars(a), lam=lam)) for f, p in zip(fs, PR)], key=lambda j: -len(j[1])); R = list(pool.imap_unordered(solve_one, jobs))
             X = [x for r, _ in R for x in r]; h = lambda had: [x[4] for x in X if x[3] == had]
-            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
+            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}, K+{a.kplus}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
                   f"контроль {sum(h(True))}/{len(h(True))} = {np.mean(h(True)):.1%}; {time.time() - t0:.0f} с")
-            json.dump(X, open(OUT / f"solve_{a.link}_{a.pair}_{lam:g}.json", "w", encoding="utf-8"), ensure_ascii=False)
+            json.dump(X, open(OUT / f"solve_{a.dir}_{a.link}_{a.pair}_{lam:g}_{a.restart:g}_k{a.kplus}.json", "w", encoding="utf-8"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

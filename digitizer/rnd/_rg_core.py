@@ -7,9 +7,12 @@ import numpy as np
 SPUR = 4
 
 
-def mask_of(P, thr):
+def mask_of(P, thr, low=0.0):
     import cv2
-    M = (cv2.GaussianBlur(P, (3, 3), 0) >= int(round(thr * 255))).astype(np.uint8)
+    B = cv2.GaussianBlur(P, (3, 3), 0); M = (B >= int(round(thr * 255))).astype(np.uint8)
+    if low:                                                  # гистерезис: бледная тушь (крутой быстрый ход пера) — только если касается уверенной
+        n, lab = cv2.connectedComponents((B >= int(round(low * 255))).astype(np.uint8), connectivity=8); has = np.zeros(n, bool); has[np.unique(lab[M > 0])] = True; has[0] = False
+        M = has[lab].astype(np.uint8)
     return cv2.morphologyEx(M, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
 
@@ -35,9 +38,9 @@ def _links(ys, xa, xb, H):
     return np.array(I, np.int64), np.array(J, np.int64)
 
 
-def tracklets(P, thr=0.5):
+def tracklets(P, thr=0.5, low=0.0):
     """→ (T, arcs): T — список dict(y0, y1, c, w, a, b) в координатах карты, arcs — [(i, j)] касания концов: i кончается, j начинается сразу под ним"""
-    H = P.shape[0]; ys, xa, xb = runs(mask_of(P, thr))
+    H = P.shape[0]; ys, xa, xb = runs(mask_of(P, thr, low))
     for it in range(3):
         n = len(ys); I, J = _links(ys, xa, xb, H)
         ns, npd = np.bincount(I, minlength=n), np.bincount(J, minlength=n)

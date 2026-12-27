@@ -15,7 +15,7 @@ from _rungraph import MAPS, OUT, sheets_of, sheet_dir, slots_of, TS
 THR, MINL, REACH = 0.5, 5, 200
 FE = OUT / "feats"
 NAMES = ["dy", "adx", "touch", "ext_a", "ext_c", "ext_a_long", "ext_c_long", "dslope", "dw", "rw", "dcol", "dlum", "rrough", "ramp", "pa", "pc",
-         "la", "lc", "edge_a", "edge_c", "wrap", "rank_a", "rank_c", "na", "k"]
+         "la", "lc", "edge_a", "edge_c", "wrap", "rank_a", "rank_c", "na", "k", "bp", "bq", "bd", "bdq", "sdir", "steep"]
 
 
 def style(t, P, rgb, tail, n=250):
@@ -29,7 +29,8 @@ def style(t, P, rgb, tail, n=250):
                 rough=float(d2.mean()), amp=float(d1.mean()), p=float(P[yy, ci].mean() / 255))
 
 
-def build(path):
+def build(job):
+    path, a_low, fdir = job
     from extract_nlgx import extract
     from _multi_replica_probe import dense
     from _rg_core import tracklets, owners
@@ -39,7 +40,16 @@ def build(path):
     S = slots_of(nm); G = {c["name"]: dense(c) for c in mt["curves"] if c["name"] in S and S[c["name"]][1] == tr}
     ED = np.array(sorted({float(v) - x0 for c in mt["curves"] if c["name"] in S and S[c["name"]][1] == tr for a in build_family(mt, c)
                           for v in (a["x_left"], a["x_right"]) if v is not None} or {24.0, P.shape[1] - 24.0}))
-    T, arcs = tracklets(P, THR); keep = [i for i, t in enumerate(T) if len(t["c"]) >= MINL]; new = {i: k for k, i in enumerate(keep)}
+    import cv2
+    P5 = cv2.dilate(P, np.ones((5, 5), np.uint8)).astype(np.float32) / 255; g0 = rgb.min(2); sm = cv2.resize(g0, None, fx=1 / 8, fy=1 / 8, interpolation=cv2.INTER_AREA)
+    pap = cv2.resize(cv2.medianBlur(sm, 21), (g0.shape[1], g0.shape[0])); D5 = cv2.dilate(cv2.subtract(pap, g0), np.ones((3, 3), np.uint8)).astype(np.float32)
+    u = np.linspace(0, 1, 32)
+
+    def bridge(ya, xa, yc, xc):
+        """след туши вдоль прямого мостика: карта сети и сам скан — среднее и нижние 20%"""
+        yy = np.clip(np.round(ya + (yc[:, None] - ya) * u).astype(int), 0, P.shape[0] - 1); xx = np.clip(np.round(xa + (xc[:, None] - xa) * u).astype(int), 0, P.shape[1] - 1)
+        p_, d_ = np.sort(P5[yy, xx], 1), np.sort(D5[yy, xx], 1); return p_.mean(1), p_[:, 6], d_.mean(1), d_[:, 6]
+    T, arcs = tracklets(P, THR, a_low); keep = [i for i, t in enumerate(T) if len(t["c"]) >= MINL]; new = {i: k for k, i in enumerate(keep)}
     # касания через короткие куски (< MINL) продолжаются насквозь
     nxt = {}
     for i, j in arcs: nxt.setdefault(i, []).append(j)
@@ -68,11 +78,13 @@ def build(path):
         w = (np.abs(dx) > 100) & (np.abs(dy) <= 60) & ((np.array([ed(XS[j]) for j in C]) < 30) | (ed(e["x"]) < 30))
         sel = set(np.argsort(g)[:8][np.sort(g)[:8] < 80].tolist()) | set(np.flatnonzero(tc).tolist())
         wi = np.flatnonzero(w); sel |= set(wi[np.argsort(np.abs(dy[wi]))[:4]].tolist())
+        bp, bq, bd, bdq = bridge(Y1[i], e["x"], Y0[C], XS[C]); sd = np.sign(dx) * np.sign(e["s"]) + np.sign(dx) * np.sign(bs)
+        sp = np.abs(dy) / 60 + np.abs(dx) / 400 - 3 * bp - .5 * sd; fl = np.flatnonzero((np.abs(dx) > 30) & (np.abs(dx) < 1500)); sel |= set(fl[np.argsort(sp[fl])[:8]].tolist())
         for r, q in enumerate(sorted(sel, key=lambda q: g[q])):
             j = int(C[q]); b = B[j]
             IJ.append((i, j)); F.append([dy[q], abs(dx[q]), tc[q], ea[q], ec[q], eal[q], ecl[q], abs(e["s"] - b["s"]), abs(e["w"] - b["w"]),
                 np.log((e["w"] + 1) / (b["w"] + 1)), np.abs(e["col"] - b["col"]).max(), abs(e["col"].mean() - b["col"].mean()), abs(np.log((e["rough"] + .1) / (b["rough"] + .1))),
-                abs(np.log((e["amp"] + .1) / (b["amp"] + .1))), e["p"], b["p"], min(L[i], 500), min(L[j], 500), min(ed(e["x"]), 200), min(ed(b["x"]), 200), w[q], r, 0, len(sel), K])
+                abs(np.log((e["amp"] + .1) / (b["amp"] + .1))), e["p"], b["p"], min(L[i], 500), min(L[j], 500), min(ed(e["x"]), 200), min(ed(b["x"]), 200), w[q], r, 0, len(sel), K, bp[q], bq[q], bd[q], bdq[q], sd[q], abs(dx[q]) / max(1.0, abs(dy[q]))])
     IJ = np.array(IJ, int).reshape(-1, 2); F = np.array(F, float).reshape(-1, len(NAMES))
     # ранг среди предшественников куска j
     if len(IJ):
@@ -91,14 +103,14 @@ def build(path):
     for q, (i, j) in enumerate(IJ):
         lab[q] = any(j in first.get((i, g), ()) for g in own[i] & own[j])
     rec = dict(sheet=nm, track=tr, k=K, y0=y0, x0=x0, H=P.shape[0], T=T, E=E, B=B, own=own, IJ=IJ, F=F, lab=lab, well=n.parent.parent.name, ED=ED)
-    FE.mkdir(parents=True, exist_ok=True); pickle.dump(rec, open(FE / (Path(path).stem + ".pkl"), "wb"), protocol=4)
+    fd = OUT / fdir; fd.mkdir(parents=True, exist_ok=True); pickle.dump(rec, open(fd / (Path(path).stem + ".pkl"), "wb"), protocol=4)
     tru = sum(1 for (i, g) in first); hit = sum(1 for (i, g), s in first.items() if any(int(j) in s for j in IJ[IJ[:, 0] == i, 1])) if len(IJ) else 0
     return Path(path).stem, N, len(IJ), int(lab.sum()), tru, hit
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["feats"]); a = ap.parse_args(); t0 = time.time()
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["feats"]); ap.add_argument("--low", type=float, default=0.0); ap.add_argument("--dir", default="feats"); a = ap.parse_args(); t0 = time.time()
     fs = sorted((str(f) for f in MAPS.glob("*.npz") if ".tmp" not in f.name), key=lambda f: -Path(f).stat().st_size)
-    with Pool(8) as p: R = list(p.imap_unordered(build, fs))
+    with Pool(8) as p: R = list(p.imap_unordered(build, [(f, a.low, a.dir) for f in fs]))
     N, M, L, tr, hi = (sum(r[k] for r in R) for k in (1, 2, 3, 4, 5))
     print(f"карт {len(R)}, кусков {N}, связей {M}, верных связей {L}; переходов эталона {tr}, верный есть среди связей у {hi / max(tr, 1):.1%}; {time.time() - t0:.0f} с")
