@@ -19,8 +19,9 @@ from pathlib import Path
 import numpy as np
 
 SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
-OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3, plus=1)                    # plus: ещё решения с K+1 … K+plus путями (линий на бумаге бывает больше, чем слотов)
-NF = 31                                                                                    # признаков у связи (до разностей отпечатков)
+OPT = dict(lam=5.0, restart=60.0, temp=15.0, eta=4.0, sweeps=3,
+           sets=((0, 1), (1, 1), (0, 0)))                                                   # решения: (лишних путей сверх K, связи внахлёст разрешены) — вместе находят больше
+NF = 35                                                                                    # признаков у связи (до разностей отпечатков)
 _CK = {}
 
 
@@ -101,6 +102,41 @@ def vec(T, rgb):
     return np.concatenate([m, np.sqrt(np.maximum(q - m ** 2, 0)), r], 1).astype(np.float32)
 
 
+def over_links(T, E, B, ED, K):
+    """связи внахлёст: кусок j уже идёт, когда i кончается (смена масштаба: какое-то время на бумаге видны оба следа) — до 12 ближайших по началу"""
+    Y0, Y1 = np.array([t["y0"] for t in T], int), np.array([t["y1"] for t in T], int); order = np.argsort(Y0); ys = Y0[order]; IJ, F = [], []; ed = lambda x: float(np.abs(ED - x).min())
+    for i in range(len(T)):
+        V = order[:np.searchsorted(ys, Y1[i] - 8)]; V = V[Y1[V] > Y1[i] + 8][::-1][:12]
+        for r, j in enumerate(V):
+            j = int(j); IJ.append((i, j)); F.append(_over(T[i], T[j], E[i], B[j], ed, r, len(V), Y1[i] - Y0[i] + 1, Y1[j] - Y0[j] + 1, K))
+    return np.array(IJ, int).reshape(-1, 2), np.array(F, float).reshape(-1, NF)
+
+
+def _over(ti, tj, e, b, ed, r, n, li, lj, K):
+    """признаки связи внахлёст: j начат на ov строк раньше конца i (бывает — и раньше начала i). Одна кривая в двух масштабах идёт синхронно —
+    сходство хода на общих строках"""
+    ov = ti["y1"] - tj["y0"] + 1; m = min(ov, len(ti["c"]), 400); ci, cj = np.asarray(ti["c"], float)[-m:], np.asarray(tj["c"], float)[ov - m:ov]; dx = float(np.median(cj - ci)); cc = rt = cl = np.nan
+    if m >= 12:
+        a, c = ci[5:] - ci[:-5], cj[5:] - cj[:-5]; sa, sc = a.std(), c.std(); rt = float(np.log((sc + .3) / (sa + .3)))
+        if sa > .15 and sc > .15:
+            cc = float(np.mean((a - a.mean()) * (c - c.mean())) / (sa * sc))
+        a, c = ci - ci.mean(), cj - cj.mean(); sa, sc = a.std(), c.std()
+        if sa > .3 and sc > .3:
+            cl = float(np.mean(a * c) / (sa * sc))
+    return [1 - ov, abs(dx), False, abs(cj[-1] - ci[-1]), abs(cj[0] - ci[0]), np.nan, np.nan, abs(e["s"] - b["s"]), abs(e["w"] - b["w"]), np.log((e["w"] + 1) / (b["w"] + 1)),
+            np.abs(e["col"] - b["col"]).max(), abs(e["col"].mean() - b["col"].mean()), abs(np.log((e["rough"] + .1) / (b["rough"] + .1))), abs(np.log((e["amp"] + .1) / (b["amp"] + .1))),
+            e["p"], b["p"], min(li, 500), min(lj, 500), min(ed(e["x"]), 200), min(ed(b["x"]), 200), False, r, 0, n, K, np.nan, np.nan, np.nan, np.nan,
+            np.sign(dx) * np.sign(e["s"]) + np.sign(dx) * np.sign(b["s"]), abs(dx) / ov, cc, cl, rt, ov]
+
+
+def twice(r):
+    """цена двойного счёта: строки, где связанные куски идут внахлёст, награждаются один раз"""
+    if not len(r["IJ"]):
+        return np.zeros(0)
+    i, j = r["IJ"].T; y0, y1 = np.array([t["y0"] for t in r["T"]]), np.array([t["y1"] for t in r["T"]]); pb = np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); ov = y1[i] - y0[j] + 1
+    return np.where(ov > 9, ov * pb[j], 0.0)
+
+
 def links(P, rgb, ED, K):
     """карта и скан трека → куски (≥ MINL строк), связи IJ с признаками F; ED — края шкал слотов (там бывает перенос линии)"""
     import cv2
@@ -150,13 +186,14 @@ def links(P, rgb, ED, K):
             F.append([dy[q], abs(dx[q]), tc[q], ea[q], ec[q], eal[q], ecl[q], abs(e["s"] - b["s"]), abs(e["w"] - b["w"]), np.log((e["w"] + 1) / (b["w"] + 1)),
                       np.abs(e["col"] - b["col"]).max(), abs(e["col"].mean() - b["col"].mean()), abs(np.log((e["rough"] + .1) / (b["rough"] + .1))),
                       abs(np.log((e["amp"] + .1) / (b["amp"] + .1))), e["p"], b["p"], min(L[i], 500), min(L[j], 500), min(ed(e["x"]), 200), min(ed(b["x"]), 200),
-                      w[q], r, 0, len(sel), K, bp[q], bq[q], bd[q], bdq[q], sd[q], abs(dx[q]) / max(1.0, abs(dy[q]))])
+                      w[q], r, 0, len(sel), K, bp[q], bq[q], bd[q], bdq[q], sd[q], abs(dx[q]) / max(1.0, abs(dy[q])), np.nan, np.nan, np.nan, 0])
     IJ = np.array(IJ, int).reshape(-1, 2); F = np.array(F, float).reshape(-1, NF)
     if len(IJ):                                                                            # ранг среди предшественников куска j
         g2 = np.minimum.reduce([F[:, 3], F[:, 4], F[:, 1]]) + .15 * np.abs(F[:, 0])
         for j in np.unique(IJ[:, 1]):
             q = np.flatnonzero(IJ[:, 1] == j); F[q[np.argsort(g2[q])], 22] = np.arange(len(q))
-    return dict(k=K, H=P.shape[0], T=T, E=E, B=B, IJ=IJ, F=F, V=vec(T, rgb))
+    I2, F2 = over_links(T, E, B, ED, K)
+    return dict(k=K, H=P.shape[0], T=T, E=E, B=B, IJ=np.concatenate([IJ, I2]), F=np.concatenate([F, F2]), V=vec(T, rgb))
 
 
 def link_x(r):
@@ -239,8 +276,8 @@ def flow(r, p, lam, restart):
     T, IJ, K = r["T"], r["IJ"], r["k"]; N = len(T); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); L = Y1 - Y0 + 1
     nb = r["H"] // BIN + 2; hub = lambda b: N + b; M = N + nb; src, dst, c, ub = [], [], [], []
     add = lambda i, j, w, u: (src.append(i), dst.append(j), c.append(w), ub.append(u))
-    for (i, j), q in zip(IJ, p):
-        add(int(i), int(j), lam * -np.log(np.clip(q, 1e-4, 1)), K)
+    for (i, j), q, t2 in zip(IJ, p, twice(r)):
+        add(int(i), int(j), lam * -np.log(np.clip(q, 1e-4, 1)) + t2, K)
     for i in range(N):
         add(i, hub(int(-(-Y1[i] // BIN))), lam * restart, K); add(hub(int(Y0[i] // BIN)), i, 0.0, K); add(-1, i, 0.0, K); add(i, -1, 0.0, K)
     for b in range(nb - 1):
@@ -269,7 +306,7 @@ def chains(r, fl, N):
             st += [j] * m
         else:
             out.setdefault(i, []).extend([j] * m)
-    key = lambda v: (T[v]["y0"], 1) if v < N else ((v - N) * BIN, 0); C, ev, at = [], [], {}
+    key = lambda v: (T[v]["y1"], 1) if v < N else ((v - N) * BIN, 2); C, ev, at = [], [], {}      # по концу куска: у любой связи он растёт
     for j in st:
         C.append([]); at.setdefault(j, []).append(len(C) - 1)
     hp = [(key(j), j) for j in at]; heapq.heapify(hp); done = set()
@@ -373,9 +410,9 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
     """поочерёдное перепроведение: линия снимается и ведётся заново лучшим путём по графу кусков (динамика по DAG): награда — строки туши плюс
     сходство с её отпечатком против отпечатков остальных; кусок, занятый другой линией, награды не даёт (слияние разрешено, выгоды нет)"""
     T, E, L = r["T"], sim["E"], sim["L"]; N, K = len(T), len(P); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T])
-    od = np.argsort(Y0, kind="stable"); oe = np.argsort(Y1, kind="stable"); w = np.minimum(L, cap) / sim["T"]
+    oe = np.argsort(Y1, kind="stable"); pos = np.searchsorted(Y1[oe], Y0); w = np.minimum(L, cap) / sim["T"]      # порядок — по концу куска; pos — сколько кусков кончилось до начала i
     ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); inl = [[] for _ in range(N)]
-    for (i, j), c in zip(r["IJ"], lam * -np.log(np.clip(q, 1e-4, 1))):
+    for (i, j), c in zip(r["IJ"], lam * -np.log(np.clip(q, 1e-4, 1)) + twice(r)):
         inl[int(j)].append((int(i), float(c)))
     P = [list(x) for x in P]
     for _ in range(sweeps):
@@ -390,19 +427,15 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
         D = np.stack([((E - m) ** 2).sum(1) if not np.isnan(m).any() else np.full(N, 9.) for m in MU], 1)
         for l in np.argsort([ink[x].sum() if x else 0 for x in P]):
             use[P[l]] -= 1; ot = np.delete(D, l, 1); id_ = (ot.min(1) - D[:, l]) if K > 1 else np.zeros(N)
-            R = np.where(use > 0, -share * L, ink + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.empty(N); bk = np.full(N, -1); best, bi, z = 0.0, -1, 0
-            for i in od.tolist():
-                while z < N and Y1[oe[z]] < Y0[i]:                                          # лучший путь, законченный выше (через разрыв)
-                    k = oe[z]; z += 1
-                    if S[k] > best:
-                        best, bi = S[k], k
-                s, b = 0.0, -1
+            R = np.where(use > 0, -share * L, ink + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.full(N, -np.inf); bk = np.full(N, -1); top = [(0.0, -1)]
+            for i in oe.tolist():
+                s, b = 0.0, -1; best, bi = top[pos[i]]                                      # лучший путь, законченный выше (через разрыв)
                 if bi >= 0 and best - lam * restart > s:
                     s, b = best - lam * restart, bi
                 for j, c in inl[i]:
-                    if S[j] - c > s and Y0[j] < Y0[i]:
+                    if S[j] - c > s:
                         s, b = S[j] - c, j
-                S[i] = s + R[i]; bk[i] = b
+                S[i] = s + R[i]; bk[i] = b; top.append((S[i], i) if S[i] > top[-1][0] else top[-1])
             i = int(np.argmax(S)); x = []
             while i >= 0:
                 x.append(int(i)); i = bk[i]
@@ -410,6 +443,11 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
         if not ch:
             break
     return P
+
+
+def _cut(a, b):
+    """строка перехода с куска a на кусок b, идущие внахлёст"""
+    return int(round(b["y0"] + .6 * (a["y1"] - b["y0"] + 1))) if b["y0"] > a["y0"] else a["y1"] + 1
 
 
 def coords(r, path, shared):
@@ -424,7 +462,12 @@ def coords(r, path, shared):
             else:
                 w0, w1 = max(1, t["b"][0] - t["a"][0]), max(1, t["b"][-1] - t["a"][-1])
                 c = t["a"] + np.linspace(np.clip((xa - t["a"][0]) / w0, 0, 1), np.clip((xb - t["a"][-1]) / w1, 0, 1), n) * (t["b"] - t["a"])
-        for k in range(n):
+        a, b = 0, n
+        if q and T[path[q - 1]]["y1"] - t["y0"] + 1 > 9:
+            a = max(0, min(n - 1, _cut(T[path[q - 1]], t) - t["y0"]))
+        if q + 1 < len(path) and t["y1"] - T[path[q + 1]]["y0"] + 1 > 9:
+            b = min(n, max(a + 1, _cut(t, T[path[q + 1]]) - t["y0"]))
+        for k in range(a, b):
             if t["y0"] + k + y0 not in out:
                 out[t["y0"] + k + y0] = float(c[k]) + x0
     return out
@@ -454,19 +497,23 @@ def confidence(r, P, p, w, chg):
 
 
 def solve(r, mods, opt=OPT):
-    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] — до K путей, затем решение с K+1 (уверенность["set"] = 1)"""
+    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] по решениям opt["sets"] подряд; уверенность["set"] — номер решения"""
     from .line_choice import dense_tr
     if not len(r["T"]) or not len(r["IJ"]):
         return []
     m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1]; L = np.array([len(t["c"]) for t in r["T"]], float); out = []
     loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=opt["temp"])
-    for s in range(opt.get("plus", 0) + 1):
-        q = dict(r, k=r["k"] + s); fl, N = flow(q, p, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc); P = reroute(q, P0, p, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
+    for s, (more, over) in enumerate(opt["sets"]):
+        u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
+        if not u.any():
+            continue
+        q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; fl, N = flow(q, pq, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc)
+        P = reroute(q, P0, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
         chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
         for x in P:
             for v in x:
                 sh[v] = sh.get(v, 0) + 1
-        out += [(dense_tr(c), dict(z, set=s)) for c, z in ((coords(q, x, sh), z) for x, z in zip(P, confidence(q, P, p, w, chg)) if x) if len(c) >= 50]
+        out += [(dense_tr(c), dict(z, set=s)) for c, z in ((coords(q, x, sh), z) for x, z in zip(P, confidence(q, P, pq, w, chg)) if x) if len(c) >= 50]
     return out
 
 

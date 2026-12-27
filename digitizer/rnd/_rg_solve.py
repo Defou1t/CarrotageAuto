@@ -33,37 +33,7 @@ def link_prob(recs, seed=0):
     return out
 
 
-def flow(r, p, lam, restart):
-    """→ (потоки кусков, связи с потоком [(i, j, m)]; j = −1 — конец, i = −1 — начало; узлы ≥ N — «разрыв» по строкам)"""
-    from scipy.optimize import linprog
-    from scipy.sparse import coo_matrix
-    T, IJ, K = r["T"], r["IJ"], r["k"]; N = len(T); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); L = Y1 - Y0 + 1
-    nb = r["H"] // BIN + 2; hub = lambda b: N + b; M = N + nb
-    src, dst, c, ub = [], [], [], []
-    add = lambda i, j, w, u: (src.append(i), dst.append(j), c.append(w), ub.append(u))
-    for (i, j), q in zip(IJ, p): add(int(i), int(j), lam * -np.log(np.clip(q, 1e-4, 1)), K)
-    for i in range(N):
-        add(i, hub(int(-(-Y1[i] // BIN))), lam * restart, K); add(hub(int(Y0[i] // BIN)), i, 0.0, K)
-        add(-1, i, 0.0, K); add(i, -1, 0.0, K)
-    for b in range(nb - 1): add(hub(b), hub(b + 1), 0.0, K)
-    src, dst, c, ub = map(np.array, (src, dst, c, ub)); A = len(src)
-    pbar = np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); n1 = A + np.arange(N); n2 = A + N + np.arange(N)
-    cost = np.concatenate([c, -L * pbar, .02 * L]); up = np.concatenate([ub, np.ones(N), np.full(N, K)])
-    ro, co, va = [], [], []
-    inn = np.flatnonzero(dst >= 0); ou = np.flatnonzero(src >= 0)
-    ro += [dst[inn], M + src[ou]]; co += [inn, ou]; va += [np.ones(len(inn)), np.ones(len(ou))]             # вход(i) − f(i) = 0; выход(i) − f(i) = 0
-    for v in (n1, n2):
-        ro += [np.arange(N), M + np.arange(N)]; co += [v, v]; va += [-np.ones(N), -np.ones(N)]
-    hb = np.arange(N, M)                                                                                  # у «разрыва»: вход − выход = 0
-    io = np.isin(dst, hb); oo = np.isin(src, hb); ro_h = np.concatenate([dst[io], src[oo]]); co_h = np.concatenate([np.flatnonzero(io), np.flatnonzero(oo)])
-    va_h = np.concatenate([np.ones(io.sum()), -np.ones(oo.sum())]); RO, CO, VA = np.concatenate(ro), np.concatenate(co), np.concatenate(va)
-    kp = ~((RO >= N) & (RO < M)) & ~(RO >= M + N); RO, CO, VA = RO[kp], CO[kp], VA[kp]
-    RO = np.concatenate([RO, ro_h, np.full((src == -1).sum(), 2 * M)]); CO = np.concatenate([CO, co_h, np.flatnonzero(src == -1)]); VA = np.concatenate([VA, va_h, np.ones((src == -1).sum())])
-    b = np.zeros(2 * M + 1); b[2 * M] = K
-    use = np.unique(RO); mp = np.full(2 * M + 1, -1); mp[use] = np.arange(len(use))
-    R = linprog(cost, A_eq=coo_matrix((VA, (mp[RO], CO)), shape=(len(use), len(cost))).tocsr(), b_eq=b[use], bounds=np.stack([np.zeros(len(cost)), up], 1), method="highs")
-    f = np.round(R.x[:A]).astype(int); s = np.flatnonzero(f > 0)
-    return [(int(src[q]), int(dst[q]), int(f[q])) for q in s], N
+from auto.joint_trace import flow, coords                                                 # один код для стенда и прода
 
 
 def folds_of(recs, seed=0):
@@ -139,7 +109,7 @@ def untangle(r, fl, N, pair):
     for i, j, m in fl:
         if i == -1: st += [j] * m
         else: out.setdefault(i, []).extend([j] * m)
-    key = lambda v: (T[v]["y0"], 1) if v < N else ((v - N) * BIN, 0)
+    key = lambda v: (T[v]["y1"], 1) if v < N else ((v - N) * BIN, 2)
     paths = [[] for _ in st]; at = {}
     for k, j in enumerate(st): at.setdefault(j, []).append(k)
     import heapq
@@ -166,22 +136,6 @@ def untangle(r, fl, N, pair):
     return paths
 
 
-def coords(r, path, shared):
-    """путь → {строка листа: x}; внутри общего куска линия идёт от места входа к месту выхода"""
-    T, y0, x0 = r["T"], r["y0"], r["x0"]; out = {}
-    for q, v in enumerate(path):
-        t = T[v]; c = t["c"]; n = len(c)
-        if shared.get(v, 1) > 1:
-            xa = T[path[q - 1]]["c"][-1] if q else c[0]; xb = T[path[q + 1]]["c"][0] if q + 1 < len(path) else c[-1]
-            if n <= 12: c = np.clip(np.linspace(xa, xb, n), t["a"], t["b"])
-            else:
-                w0, w1 = max(1, t["b"][0] - t["a"][0]), max(1, t["b"][-1] - t["a"][-1])
-                c = t["a"] + np.linspace(np.clip((xa - t["a"][0]) / w0, 0, 1), np.clip((xb - t["a"][-1]) / w1, 0, 1), n) * (t["b"] - t["a"])
-        for k in range(n):
-            if t["y0"] + k + y0 not in out: out[t["y0"] + k + y0] = float(c[k]) + x0
-    return out
-
-
 def solve_one(job):
     from extract_nlgx import extract
     from _multi_replica_probe import dense
@@ -194,7 +148,7 @@ def solve_one(job):
     if a["pair"] == "ident":
         from _rg_ident import identify, reroute
         w, h = a["mod"]; L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1))
-        sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9])] + ([r["Q"] * np.sqrt(w[9])] if "Q" in r else []), 1), L=L, T=a["temp"]); P = identify(r, fl, N, sm, loc, w_id=a["wid"])
+        sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9])] + ([r["Q"] * np.sqrt(w[9])] if "Q" in r else []), 1), L=L, T=a["temp"]); P = identify(r, fl, N, sm, loc)
         if a["sweeps"]: P = reroute(r, P, p, sm, a["lam"], a["restart"], eta=a["eta"], sweeps=a["sweeps"])
     else:
         P = untangle(r, fl, N, a["pair"])

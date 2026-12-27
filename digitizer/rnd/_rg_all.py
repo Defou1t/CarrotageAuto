@@ -112,7 +112,7 @@ def feat_one(path):
         P = z["P"]; y0, x0 = int(z["y0"]), int(z["x0"]); nm = str(z["sheet"]); sl = json.loads(str(z["slots"])); n = src()[nm]; mt = extract(str(n)); names = {s["name"] for s in sl}; G = {c["name"]: dense(c) for c in mt["curves"] if c["name"] in names}; G = {k: g for k, g in G.items() if len(g) >= 50}
         rgb = region(z)
         if os.path.getsize(str(z["image"])) > 6e7: strip_save(Path(path).stem, rgb)                # большие TIFF — в компактные полосы
-        rec = core(P, rgb, G, edges(mt, names, P.shape[1], x0), int(z["k"]), y0, x0); rec.pop("first"); rec.update(sheet=nm, track=int(z["track"]), well=n.parent.parent.name, slots=sl, set=str(z["set"]), kslots=str(z["kslots"]))
+        rec = core(P, rgb, G, edges(mt, names, P.shape[1], x0), int(z["k"]), y0, x0); rec.pop("first"); rec.pop("over"); rec.update(sheet=nm, track=int(z["track"]), well=n.parent.parent.name, slots=sl, set=str(z["set"]), kslots=str(z["kslots"]))
         pickle.dump(rec, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); return Path(path).stem, len(rec["T"])
     except Exception as e:
         return Path(path).stem, f"{type(e).__name__}: {e}"
@@ -186,11 +186,27 @@ def train_part(job):
     return stem, (X, y, np.array(A, np.float32).reshape(-1, 10), np.array(u, bool), Z)
 
 
+def link_gbm(seed):
+    from sklearn.ensemble import HistGradientBoostingClassifier as H
+    return H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, max_features=.7, random_state=seed)
+
+
+def fit_link(G, tr):
+    """связь кусков — пять бустингов на подвыборках (один бросало от запуска к запуску), неотрицательная метрика «та же линия», местный переход"""
+    from sklearn.ensemble import HistGradientBoostingClassifier as H
+    from sklearn.linear_model import LogisticRegression as LR
+    from auto.line_choice import Bag
+    c = lambda i: np.concatenate([G[s][i] for s in tr]); m = Bag(link_gbm, 5, .7).fit(c(0), c(1)); X, y = c(2), c(3); s = X.mean(0) + 1e-6; w = np.zeros(10); act = list(range(10))
+    while act:                                                                              # веса метрики неотрицательны
+        q = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
+        if (q.coef_[0] >= 0).all(): w[act] = q.coef_[0] / s[act]; break
+        act = [i for i, v in zip(act, q.coef_[0]) if v > 0]
+    Z = c(4); return m, w, H(max_iter=200, learning_rate=.08, max_leaf_nodes=15, l2_regularization=1.0, random_state=0).fit(Z, np.tile([1, 1, 0, 0], len(Z) // 4))
+
+
 def cmd_models(a):
     """по фолду: модели видели только чужие скважины; сеть отпечатка у каждого листа — тоже вне его фолда"""
     from multiprocessing import Pool
-    from sklearn.ensemble import HistGradientBoostingClassifier as H
-    from sklearn.linear_model import LogisticRegression as LR
     from sklearn.metrics import roc_auc_score
     F = fold_of(); D = ALL / "models"; D.mkdir(exist_ok=True); T0 = time.time(); W = json.loads((ALL / "wells.json").read_text(encoding="utf-8")) if (ALL / "wells.json").exists() else None
     fs = sorted(f.stem for f in (ALL / "feats").glob("*.pkl") if (ALL / "emb" / a.name / (f.stem + ".npy")).exists())
@@ -201,12 +217,7 @@ def cmd_models(a):
     print(f"треков {len(G)}, связей {sum(len(v[1]) for v in G.values()) / 1e6:.1f} млн, пар {sum(len(v[3]) for v in G.values())}, слияний {sum(len(v[4]) for v in G.values()) // 4}; {time.time() - T0:.0f} с"); au, ai, al = [], [], []
     for k in range(6):
         tr = [s for q in range(6) if q != k for s in pick[q] if s in G]; te = [s for s in pick[k] if s in G]; c = lambda i, L: np.concatenate([G[s][i] for s in L])
-        m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(c(0, tr), c(1, tr)); X, y = c(2, tr), c(3, tr); s = X.mean(0) + 1e-6; w = np.zeros(10); act = list(range(10))
-        while act:                                                                          # веса метрики неотрицательны
-            q = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
-            if (q.coef_[0] >= 0).all(): w[act] = q.coef_[0] / s[act]; break
-            act = [i for i, v in zip(act, q.coef_[0]) if v > 0]
-        Z = c(4, tr); h = H(max_iter=200, learning_rate=.08, max_leaf_nodes=15, l2_regularization=1.0, random_state=0).fit(Z, np.tile([1, 1, 0, 0], len(Z) // 4)); f = D / f"{a.name}_{k}.pkl"; pickle.dump((m, w, h), open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f)
+        m, w, h = fit_link(G, tr); f = D / f"{a.name}_{k}.pkl"; pickle.dump((m, w, h), open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f)
         au.append(roc_auc_score(c(1, te), m.predict_proba(c(0, te))[:, 1])); ai.append(roc_auc_score(c(3, te), c(2, te) @ w)); z = -np.log(np.clip(h.predict_proba(c(4, te))[:, 1], 1e-4, 1)).reshape(-1, 4); al.append(float(np.mean(z[:, 0] + z[:, 1] < z[:, 2] + z[:, 3])))
         print(f"  фолд {k}: вне скважин — связь AUC {au[-1]:.4f}, «та же линия» AUC {ai[-1]:.3f}, слияние верно {al[-1]:.1%} из {len(z)}; {time.time() - T0:.0f} с")
     print(f"★ среднее: связь {np.mean(au):.4f}, «та же линия» {np.mean(ai):.3f}, слияние {np.mean(al):.1%}; {time.time() - T0:.0f} с\n=== RGMODELS DONE ===")
@@ -215,57 +226,64 @@ def cmd_models(a):
 MODS = {}
 
 
-def confidence(r, P, p, w, D0):
-    """по каждому пути: чем ему верить — тушь, разрывы, общие куски, цена связей, запас отпечатка до ближайшей чужой линии"""
-    T = r["T"]; N = len(T); L = np.array([len(t["c"]) for t in T], float); use = np.zeros(N, int); E = np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1); lk = {(int(i), int(j)): float(c) for (i, j), c in zip(r["IJ"], p)}
-    for x in P: use[x] += 1
-    MU = []
-    for x in P:
-        v = [i for i in x if use[i] == 1 and L[i] >= 10] or list(x); MU.append(np.average(E[v], axis=0, weights=np.minimum(L[v], 400)) if v else np.zeros(E.shape[1]))
-    MU = np.stack(MU) if MU else np.zeros((0, E.shape[1])); out = []
-    for l, x in enumerate(P):
-        if not x: out.append(None); continue
-        x = np.array(x); d = ((E[x][:, None] - MU[None]) ** 2).sum(-1); ow = d[:, l]; ot = np.delete(d, l, 1).min(1) if len(P) > 1 else np.full(len(x), np.nan); wt = L[x]; rows = max(1, T[x[-1]]["y1"] - T[x[0]]["y0"] + 1); q = np.array([lk.get((int(i), int(j)), 0.0) for i, j in zip(x, x[1:])]); od = np.argsort(ot - ow); cw = np.cumsum(wt[od]) / wt.sum()
-        c = ((MU[l] - np.delete(MU, l, 0)) ** 2).sum(1).min() if len(P) > 1 else np.nan
-        out.append(dict(k=len(P), ink=float(wt.sum() / rows), span=float(rows / r["H"]), shared=float(wt[use[x] > 1].sum() / wt.sum()), pieces=float(1000 * len(x) / rows), lc=float(np.mean(-np.log(np.clip(q, 1e-4, 1)))) if len(q) else 0.0, low=float(1000 * np.sum(q < .5) / rows), idm=float(np.average(ot - ow, weights=wt)) if len(P) > 1 else np.nan,
-                        idq=float((ot - ow)[od][min(len(od) - 1, np.searchsorted(cw, .1))]) if len(P) > 1 else np.nan, neg=float(wt[(ot - ow) < 0].sum() / wt.sum()) if len(P) > 1 else np.nan, ids=float(np.average(ow, weights=wt)), cen=float(c), chg=D0[l]))
-    return out
-
-
 def solve_track(job):
+    """решения трека — тем же кодом, что в проде (`auto.joint_trace.solve`); честность путей по слотам — для критерия (а)"""
     from extract_nlgx import extract
     from _multi_replica_probe import dense
-    from _cand_ceiling import _tree, dense_tr
+    from _cand_ceiling import _tree
     from _line_choice_scan import honest_d
     from _rg_events import src
-    from _rg_solve import link_x, flow, loc_feats, coords, pack
-    from _rg_ident import identify, reroute
+    from _rg_solve import pack
+    from auto.joint_trace import solve
     stem, emb, k, a = job; f = ALL / "paths" / a["out"] / (stem + ".pkl"); t0 = time.time()
     try:
         if (emb, k) not in MODS: MODS[emb, k] = pickle.load(open(ALL / "models" / f"{emb}_{k}.pkl", "rb"))
-        m, w, h = MODS[emb, k]; r = rec_of(stem, emb); res = dict(sheet=r["sheet"], track=r["track"], k=r["k"], set=r["set"], slots=r["slots"], paths=[], conf=[], hon=[])
-        if len(r["T"]) and len(r["IJ"]):
-            p = m.predict_proba(link_x(r))[:, 1]; D = []; L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L, T=a["temp"])
-            for st in range(a["plus"] + 1):                                                 # ровно K путей, затем K+1 (запасной — для линии, которую не цифруют)
-                rk = dict(r, k=r["k"] + st); fl, N = flow(rk, p, a["lam"], a["restart"]); P0 = identify(rk, fl, N, sm, loc); P = reroute(rk, P0, p, sm, a["lam"], a["restart"], eta=a["eta"], sweeps=a["sweeps"]); chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]; sh = {}
-                for q in P:
-                    for v in q: sh[v] = sh.get(v, 0) + 1
-                D += [(dense_tr(c), dict(z, set=st)) for c, z in ((coords(rk, q, sh), z) for q, z in zip(P, confidence(rk, P, p, w, chg)) if q) if len(c) >= 50]
-            res["paths"] = [pack(d) for d, _ in D]; res["conf"] = [z for _, z in D]
-            G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"]}; TR = [_tree(d) for d, _ in D]
-            for s in r["slots"]:
-                g = G.get(s["name"])
-                if not s["truth"] or not g or len(g) < 50: continue
-                tg = _tree(g); res["hon"].append((s["name"], bool(s["had"]), bool(s["out"]), [bool(honest_d(d, t, g, tg)[0]) for (d, _), t in zip(D, TR)]))
-        pickle.dump(res, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); k0 = [c["set"] == 0 for c in res["conf"]]; return stem, [(h_[1], h_[2], any(x and y for x, y in zip(h_[3], k0)), any(h_[3])) for h_ in res["hon"]], res["set"], time.time() - t0
+        r = rec_of(stem, emb); D = solve(r, MODS[emb, k], a["opt"]); res = dict(sheet=r["sheet"], track=r["track"], k=r["k"], set=r["set"], slots=r["slots"], paths=[pack(d) for d, _ in D], conf=[z for _, z in D], hon=[])
+        G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"]}; TR = [_tree(d) for d, _ in D]
+        for s in r["slots"]:
+            g = G.get(s["name"])
+            if not s["truth"] or not g or len(g) < 50: continue
+            tg = _tree(g); res["hon"].append((s["name"], bool(s["had"]), bool(s["out"]), [bool(honest_d(d, t, g, tg)[0]) for (d, _), t in zip(D, TR)]))
+        pickle.dump(res, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); k0 = [c["set"] == 0 for c in res["conf"]]; return stem, [(h[1], h[2], any(x and y for x, y in zip(h[3], k0)), any(h[3])) for h in res["hon"]], res["set"], time.time() - t0
     except Exception as e:
         return stem, f"{type(e).__name__}: {e}", "", time.time() - t0
 
 
+def over_one(stem):
+    """готовые куски трека + связи внахлёст (скан не нужен) + метки: эталон сам перешёл с куска на кусок"""
+    from extract_nlgx import extract
+    from _multi_replica_probe import dense
+    from _rg_events import src
+    from _rg_link import over_labels
+    from auto.joint_trace import over_links, NF
+    f = ALL / "feats" / (stem + ".pkl")
+    try:
+        r = pickle.load(open(f, "rb"))
+        if r["F"].shape[1] == NF: return stem, 0
+        names = {s["name"] for s in r["slots"]}; G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"] if c["name"] in names}; G = {k: g for k, g in G.items() if len(g) >= 50}
+        I2, F2 = over_links(r["T"], r["E"], r["B"], r["ED"], r["k"]); ov = over_labels(r["T"], G, r["y0"], r["x0"]); S = {(i, j) for (i, g), s in ov.items() for j in s}; pad = np.full((len(r["F"]), 4), np.nan); pad[:, 3] = 0
+        r.update(IJ=np.concatenate([r["IJ"], I2]), F=np.concatenate([np.concatenate([r["F"], pad], 1), F2]), lab=np.concatenate([r["lab"], np.array([(int(i), int(j)) in S for i, j in I2], bool)]))
+        pickle.dump(r, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); return stem, len(I2)
+    except Exception as e:
+        return stem, f"{type(e).__name__}: {e}"
+
+
+def cmd_over(a):
+    from multiprocessing import Pool
+    fs = sorted(f.stem for f in (ALL / "feats").glob("*.pkl")); T0 = time.time(); n = k = 0
+    with Pool(a.procs) as p:
+        for s, c in p.imap_unordered(over_one, fs):
+            n += 1; k += c if isinstance(c, int) else 0
+            if isinstance(c, str): print("  ПРОПУСК", s[:50], c[:140])
+            if n % 250 == 0: print(f"  {n} / {len(fs)}, связей внахлёст {k}, {time.time() - T0:.0f} с")
+    print(f"треков {n}, связей внахлёст {k}, {time.time() - T0:.0f} с\n=== RGOVER DONE ===")
+
+
 def cmd_solve(a):
     from multiprocessing import Pool
+    from auto.joint_trace import OPT
     F = fold_of(); W = json.loads((ALL / "wells.json").read_text(encoding="utf-8")); a.out = a.out or a.name; d = ALL / "paths" / a.out; d.mkdir(parents=True, exist_ok=True); T0 = time.time(); hA = {l.strip() for l in (TS / "holdoutA_sheets.txt").read_text(encoding="utf-8").splitlines()}
-    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(lam=a.lam, restart=a.restart, temp=a.temp, eta=a.eta, sweeps=a.sweeps, out=a.out, plus=a.plus); R = []; n = 0
+    fs = [f.stem for f in sorted((ALL / "feats").glob("*.pkl"), key=lambda f: -f.stat().st_size) if (ALL / "emb" / a.name / (f.stem + ".npy")).exists() and not (d / f.name).exists()]; i0, n0 = (int(x) for x in a.shard.split("/")); fs = [s for s in fs if hash_shard(s, n0) == i0]; opt = dict(out=a.out, opt=dict(OPT, lam=a.lam, restart=a.restart, temp=a.temp, eta=a.eta, sweeps=a.sweeps)); R = []; n = 0
     if a.limit: fs = [fs[int(i)] for i in np.linspace(0, len(fs) - 1, a.limit)]
     print(f"треков к решению {len(fs)}")
     with Pool(a.procs) as p:
@@ -275,11 +293,11 @@ def cmd_solve(a):
             else: R += x
             if n % 100 == 0: print(f"  {n} / {len(fs)}, {time.time() - T0:.0f} с")
     A = np.array(R, bool).reshape(-1, 4)
-    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}; вместе с K+1 — {A[m, 3].sum()} = {A[m, 3].mean() if m.any() else 0:.1%}")
+    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}; все решения вместе — {A[m, 3].sum()} = {A[m, 3].mean() if m.any() else 0:.1%}")
     print(f"треков {n}, {time.time() - T0:.0f} с\n=== RGSOLVE DONE ===")
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["maps", "feats", "embed", "models", "solve"]); ap.add_argument("--shard", default="0/1"); ap.add_argument("--procs", type=int, default=6); ap.add_argument("--name", default="rn34"); ap.add_argument("--per", type=int, default=110); ap.add_argument("--rev", action="store_true"); ap.add_argument("--links", type=int, default=12000); ap.add_argument("--out", default=""); ap.add_argument("--lam", type=float, default=5.0)
-    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=15.0); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--plus", type=int, default=1); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
-    {"maps": cmd_maps, "feats": cmd_feats, "embed": cmd_embed, "models": cmd_models, "solve": cmd_solve}[a.cmd](a)
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["maps", "feats", "over", "embed", "models", "solve"]); ap.add_argument("--shard", default="0/1"); ap.add_argument("--procs", type=int, default=6); ap.add_argument("--name", default="rn34"); ap.add_argument("--per", type=int, default=110); ap.add_argument("--rev", action="store_true"); ap.add_argument("--links", type=int, default=12000); ap.add_argument("--out", default=""); ap.add_argument("--lam", type=float, default=5.0)
+    ap.add_argument("--restart", type=float, default=60.0); ap.add_argument("--temp", type=float, default=15.0); ap.add_argument("--eta", type=float, default=4.0); ap.add_argument("--sweeps", type=int, default=3); ap.add_argument("--limit", type=int, default=0); a = ap.parse_args()
+    {"maps": cmd_maps, "feats": cmd_feats, "over": cmd_over, "embed": cmd_embed, "models": cmd_models, "solve": cmd_solve}[a.cmd](a)

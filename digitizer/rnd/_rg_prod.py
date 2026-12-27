@@ -11,18 +11,6 @@ from _rg_all import *
 EMB = TS / "rungraph" / "emb"
 
 
-def fit_link(G, tr):
-    """то же обучение, что у фолда в `_rg_all.py models`: связь, неотрицательная метрика, местный переход"""
-    from sklearn.ensemble import HistGradientBoostingClassifier as H
-    from sklearn.linear_model import LogisticRegression as LR
-    c = lambda i: np.concatenate([G[s][i] for s in tr]); m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(c(0), c(1)); X, y = c(2), c(3); s = X.mean(0) + 1e-6; w = np.zeros(10); act = list(range(10))
-    while act:
-        q = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
-        if (q.coef_[0] >= 0).all(): w[act] = q.coef_[0] / s[act]; break
-        act = [i for i, v in zip(act, q.coef_[0]) if v > 0]
-    Z = c(4); return m, w, H(max_iter=200, learning_rate=.08, max_leaf_nodes=15, l2_regularization=1.0, random_state=0).fit(Z, np.tile([1, 1, 0, 0], len(Z) // 4))
-
-
 def cmd_link(a):
     from multiprocessing import Pool
     F = fold_of(); W = json.loads((ALL / "wells.json").read_text(encoding="utf-8")); T0 = time.time(); fs = sorted(f.stem for f in (ALL / "feats").glob("*.pkl") if (ALL / "emb" / a.name / (f.stem + ".npy")).exists()); fo = {s: F.get(W[s], UNK) for s in fs}; rng = np.random.default_rng(0)

@@ -134,33 +134,34 @@ def seg_features(rgb, net, denses, step=2, fam=False):
 
 
 JOINT = ["k", "ink", "span", "shared", "pieces", "lc", "low", "idm", "idq", "neg", "ids", "cen", "chg"]
+JOINT_N = 3 * 3 + 2 + len(JOINT)
 
 
-def joint_features(denses, own, joint, step=8, tol=3.0):
+def joint_features(denses, own, joint, step=8, tol=3.0, sets=3):
     """§6.411: перекрытие каждого кандидата с путями совместного ведения листа. joint — [(строки, x, уверенность)], own — у кандидата, который сам
-    такой путь, его уверенность, иначе None. → на кандидата: доля его строк ≤ tol px от лучшего и от второго пути, обратная доля, «сам — путь»,
-    затем уверенность (своя или лучшего пути) по списку JOINT. Отдельно по каждому решению — K путей и K+1 (уверенность["set"]): 2 × 17."""
-    bl = [_joint_block(denses, [c if c is not None and c.get("set", 0) == s else None for c in own], [q for q in joint or [] if q[2].get("set", 0) == s], step, tol) for s in (0, 1)]
-    return [a + b for a, b in zip(*bl)]
-
-
-def _joint_block(denses, own, joint, step, tol):
-    n = 4 + len(JOINT)
+    такой путь, его уверенность, иначе None. → на кандидата (JOINT_N чисел): по каждому из `sets` решений — доля его строк ≤ tol px от лучшего и от
+    второго пути и обратная доля; среднее по решениям (согласны ли они между собой); номер решения, если кандидат сам — путь; затем уверенность (своя
+    или самого близкого пути) по списку JOINT."""
     if not joint:
-        return [[np.nan] * n for _ in denses]
+        return [[np.nan] * JOINT_N for _ in denses]
     T = 1 + max([int(ys[-1]) for ys, _, _ in joint] + [max(d) for d in denses if d]) // step
-    Q = np.full((len(joint), T), np.nan, np.float32)
+    Q = np.full((len(joint), T), np.nan, np.float32); st = np.array([c.get("set", 0) for _, _, c in joint])
     for i, (ys, xs, _) in enumerate(joint):
         m = ys % step == 0; Q[i, ys[m] // step] = xs[m]
-    nq = np.maximum(1, np.isfinite(Q).sum(1)); out = []
+    nq = np.maximum(1, np.isfinite(Q).sum(1)); out = []; G = [np.flatnonzero(st == s) for s in range(sets)]
     for d, cf in zip(denses, own):
         r = np.full(T, np.nan, np.float32); ys = np.array([y for y in d if y % step == 0], int)
         if len(ys):
             r[ys // step] = [d[int(y)] for y in ys]
         with np.errstate(invalid="ignore"):
             hit = np.abs(Q - r) <= tol
-        f = hit.sum(1) / max(1, np.isfinite(r).sum()); o = np.argsort(-f, kind="stable"); b = int(o[0]); src = cf if cf is not None else joint[b][2]
-        out.append([float(f[b]), float(f[o[1]]) if len(o) > 1 else 0.0, float(hit[b].sum() / nq[b]), 1.0 if cf is not None else 0.0] + [float(src[z]) for z in JOINT])
+        f = hit.sum(1) / max(1, np.isfinite(r).sum()); v, best = [], []
+        for g in G:
+            if not len(g):
+                v += [np.nan] * 3; continue
+            o = g[np.argsort(-f[g], kind="stable")]; b = int(o[0]); v += [float(f[b]), float(f[o[1]]) if len(o) > 1 else 0.0, float(hit[b].sum() / nq[b])]; best.append(float(f[b]))
+        src = cf if cf is not None else joint[int(np.argmax(f))][2]
+        out.append(v + [float(np.mean(best)), float(cf.get("set", 0)) if cf is not None else np.nan] + [float(src[z]) for z in JOINT])
     return out
 
 
@@ -290,7 +291,7 @@ def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None):
                     _v = np.asarray(_v, float)[1:]; _fi = _fi_(root); _ot = np.delete(_v, _fi).max()
                     f += [float(_v[_fi]), float(_ot), float(_v[_fi] - _ot)]
             if ck.get("joint"):                           # §6.411: согласие с путями совместного ведения — последними, как в стенде
-                f += list(c.get("joint") or [np.nan] * (2 * (4 + len(JOINT))))
+                f += list(c.get("joint") or [np.nan] * JOINT_N)
             ROWS.append((si, r["k"], f, r["here"], r["elsewhere"]))
     if not ROWS:
         return {}
