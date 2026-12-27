@@ -1058,7 +1058,9 @@ def emit_into_frame(traces, frame_nlgx, frame, out, stem, mnemonics_path,
     _lcpairs = []
     _jsp = getattr(_cvp0, "joint_trace", "") or ""
     if _lcp and _jsp:                                    # §6.411: пути совместного ведения — кандидатами
-        traces = _joint_pass(_jsp, getattr(_cvp0, "joint_seg", "") or "", model, traces, _get_rgb, frame, frame_nlgx)
+        _t0 = traces; traces = _joint_pass(_jsp, getattr(_cvp0, "joint_seg", "") or "", model, traces, _get_rgb, frame, frame_nlgx)
+        if traces is _t0:                                # новых путей нет (сбой, нет туши) — модель, которая их не ждёт
+            _lcp = getattr(_cvp0, "line_choice_nojoint", "") or _lcp
     if _lcp:
         _lcpairs = _line_choice_pass(_lcp, model, mapping, traces, _get_gray, _get_rgb, Path(frame_nlgx).name, out, stem,
                           seg_spec=getattr(_cvp0, "line_choice_seg", "") or "", frame=frame, frame_nlgx=frame_nlgx,
