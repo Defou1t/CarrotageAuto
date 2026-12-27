@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Проверка линий оцифровки</title>
+<style>
+:root{--err:#e60000;--fix:#ffd400;--ink:#1c1f24;--mut:#5d6570;--line:#d5d9df;--bg:#f4f5f7;--act:#1c4fd6;--lw:2px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:14px/1.4 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg);display:grid;
+  grid-template:auto minmax(0,1fr)/minmax(0,1fr) 300px;grid-template-areas:"bar bar" "view side"}
+button,select,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#9aa3af}
+button[aria-pressed=true]{background:var(--act);border-color:var(--act);color:#fff}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--act);outline-offset:1px}
+#bar{grid-area:bar;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 12px;background:#fff;border-bottom:1px solid var(--line)}
+.g{display:flex;gap:4px;align-items:center}
+#sel{max-width:330px;padding:5px;border:1px solid var(--line);border-radius:6px;background:#fff}
+#tErr[aria-pressed=true]{background:var(--err);border-color:var(--err)}
+#tFix[aria-pressed=true]{background:var(--fix);border-color:#c9a700;color:#000}
+#ok[aria-pressed=true]{background:#137a3b;border-color:#137a3b}
+#view{grid-area:view;overflow:auto;position:relative;background:#c9cdd3}
+#page{position:relative;margin:0 auto;background:#fff}
+.t{position:absolute;left:0;width:100%}
+.t img,.t svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.t svg{pointer-events:none}
+#page.off .t svg{visibility:hidden}
+.c{fill:none;stroke-width:var(--lw);vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.j{fill:none;stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:5 5;opacity:.75}
+.n{font-weight:600;paint-order:stroke;stroke:#fff;stroke-linejoin:round}
+#marks{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-x pan-y}
+#marks.draw{cursor:crosshair;touch-action:none}
+#marks.hand{pointer-events:none}
+#marks.rub .m{cursor:pointer}
+.m .hit{fill:none;stroke:transparent;stroke-width:16px;vector-effect:non-scaling-stroke;pointer-events:none}
+#marks.rub .m .hit{pointer-events:stroke}
+.m .v{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round;pointer-events:none}
+.err .v{stroke:var(--err);stroke-width:3px;fill:var(--err);fill-opacity:.07}
+.fix .b{stroke:#000;stroke-width:6px}
+.fix .v:not(.b){stroke:var(--fix);stroke-width:3px}
+.m.cur .v:not(.b){stroke-width:5px}
+#side{grid-area:side;overflow:auto;background:#fff;border-left:1px solid var(--line);padding:12px}
+#side h2{font-size:13px;margin:16px 0 6px;color:var(--mut);font-weight:600}
+#side h2:first-child{margin-top:0}
+.cv{display:flex;align-items:center;gap:7px;padding:3px 0}
+.cv .nm{flex:1;min-width:0;text-align:left;border:0;background:none;padding:3px 4px;overflow:hidden;text-overflow:ellipsis}
+.cv .nm:hover{background:var(--bg)}
+.cv.solo .nm{background:#e4ebff;font-weight:600}
+.cv.bad .nm{text-decoration:line-through}
+.cv .bad{font-size:12px;padding:2px 7px}
+.cv .bad[aria-pressed=true]{background:var(--err);border-color:var(--err)}
+.sw{width:14px;height:14px;border-radius:3px;flex:none}
+.mk{display:flex;gap:6px;align-items:flex-start;padding:5px 0;border-top:1px solid #eceef1}
+.mk .go{flex:1;border:0;background:none;text-align:left;white-space:normal;padding:0}
+.mk .go:hover{text-decoration:underline}
+.mk .x{border:0;padding:0 6px;color:var(--mut)}
+.mut{color:var(--mut)}
+#side ol{padding-left:18px;margin:4px 0}
+#side li{margin:3px 0}
+#pop{position:fixed;z-index:9;width:330px;background:#fff;border:1px solid #aab1bb;border-radius:9px;box-shadow:0 8px 28px #0003;padding:10px}
+#pop[hidden]{display:none}
+#pop p{margin:0 0 5px;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:9px}
+.chips button{padding:3px 8px;display:flex;gap:5px;align-items:center}
+.chips .sw{width:10px;height:10px}
+#note{width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 7px;margin-bottom:8px}
+.end{display:flex;justify-content:space-between}
+#warn{grid-column:1/-1;background:#fff2cc;padding:6px 12px;display:none}
+@media(max-width:820px){body{grid-template:auto minmax(0,1fr) 34vh/minmax(0,1fr);grid-template-areas:"bar" "view" "side"}#side{border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="g"><button id="prev" title="Предыдущий лист">‹</button><select id="sel" aria-label="Лист"></select><button id="next" title="Следующий лист">›</button></div>
+  <div class="g" role="group" aria-label="Инструмент">
+    <button id="tHand" title="Листать и двигать (1)">Листать</button>
+    <button id="tErr" title="Обвести место, где линия неверна (2)">Обвести ошибку</button>
+    <button id="tFix" title="Провести, как линия должна идти (3)">Провести верно</button>
+    <button id="tRub" title="Щёлкнуть по пометке, чтобы убрать (4)">Стереть</button>
+    <button id="undo" title="Ctrl+Z">Отменить</button>
+  </div>
+  <div class="g"><button id="hide" title="Удерживайте пробел, чтобы увидеть тушь под линией">Скрыть линии</button>
+    <label class="g">Толщина <input id="lw" type="range" min="1" max="6" step="0.5" value="2" style="width:80px"></label></div>
+  <div class="g"><button id="zo" title="Мельче">−</button><span id="zv" style="min-width:46px;text-align:center"></span><button id="zi" title="Крупнее">+</button></div>
+  <span id="dep" class="mut" style="min-width:90px"></span>
+  <div class="g" style="margin-left:auto"><button id="ok">Лист проверен</button><button id="save">Сохранить разметку</button></div>
+</div>
+<div id="view"><div id="page"><svg id="marks" preserveAspectRatio="none"></svg></div></div>
+<div id="side">
+  <h2 id="prog"></h2>
+  <h2>Кривые: щелчок по имени оставляет только её</h2><div id="curves"></div>
+  <h2 id="mh"></h2><div id="list"></div>
+  <h2>Как проверять</h2>
+  <ol>
+    <li>На скане только линии оцифровки. Пробел прячет их, чтобы увидеть тушь.</li>
+    <li>«Обвести ошибку» — обведите место, где линия идёт не там. Подписывать не обязательно.</li>
+    <li>«Провести верно» — по желанию: проведите, как линия должна идти.</li>
+    <li>Если кривая неверна целиком, нажмите рядом с её именем «вся неверна».</li>
+    <li>Тонкий пунктир — прыжок линии. Его обводить не нужно, он уже найден.</li>
+    <li>«Лист проверен» значит: всё, что не обведено, верно.</li>
+  </ol>
+  <p class="mut">Пометки сохраняются в этом браузере сами. В конце нажмите «Сохранить разметку»: файл попадёт в «Загрузки».</p>
+  <button id="load">Открыть сохранённую разметку</button><input id="file" type="file" accept=".json" hidden>
+</div>
+<div id="pop" hidden>
+  <div id="pk"><p>Что здесь не так?</p><div class="chips" id="kinds"></div></div>
+  <p id="pcq">Какая кривая?</p><div class="chips" id="which"></div>
+  <input id="note" placeholder="Комментарий, если нужен">
+  <div class="end"><button id="pdel">Удалить</button><button id="pok">Готово</button></div>
+</div>
+<script src="sheets/index.js"></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), NS="http://www.w3.org/2000/svg", KEY=window.SET_ID, IDX=window.INDEX;
+const COL=["#0a3cff","#e000b8","#008f3a","#ff6a00","#7a28e0","#00a0c4","#8a5a00","#5b6b00","#b0004e","#00695c"];
+const KINDS=["чужая линия","скачок","пропуск","лишнее","не то имя"];
+let S=null,tool="err",zoom=1,solo=null,off=new Set(),cur=null,undoStack=[],canStore=true;
+let DB={};
+try{DB=JSON.parse(localStorage.getItem(KEY)||"{}");localStorage.setItem(KEY+"_t","1");localStorage.removeItem(KEY+"_t")}
+catch(e){canStore=false}
+const st=t=>DB[t]||(DB[t]={ok:false,wrong:[],marks:[]});
+function store(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){canStore=false;alert("Браузер не даёт сохранять пометки. Нажмите «Сохранить разметку», прежде чем закрыть страницу.")}}
+const el=(n,a={},p)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(p)p.append(e);return e};
+const btn=(txt,cls,fn)=>{const b=document.createElement("button");b.textContent=txt;if(cls)b.className=cls;b.onclick=fn;return b};
+const press=(b,v)=>b.setAttribute("aria-pressed",!!v);
+const short=n=>{const a=n.split(" ")[0];return S.curves.filter(c=>c.n.split(" ")[0]===a).length>1?n:a};
+const colour=n=>COL[S.curves.findIndex(c=>c.n===n)%COL.length];
+
+function depth(y){const D=S.depth;if(!D||D.length<2)return null;
+  let i=1;while(i<D.length-1&&D[i][0]<y)i++;
+  const[a,b]=[D[i-1],D[i]];return a[1]+(y-a[0])*(b[1]-a[1])/(b[0]-a[0])}
+const dtxt=(a,b)=>{const p=depth(a),q=depth(b);return p==null?`строки ${Math.round(a)}–${Math.round(b)}`:`${p.toFixed(1)}–${q.toFixed(1)} м`};
+
+// ── лист ────────────────────────────────────────────────────────────────────────────────────────
+window.SHEETS={};
+function open_(tag){
+  pop();if(window.SHEETS[tag])return show(tag);
+  const s=document.createElement("script");s.src=`sheets/${tag}.js`;s.onload=()=>show(tag);
+  s.onerror=()=>alert(`Не найден файл sheets/${tag}.js — он должен лежать рядом со страницей.`);document.head.append(s)}
+function show(tag){
+  S=window.SHEETS[tag];solo=null;off=new Set();undoStack=[];$("sel").value=tag;try{localStorage.setItem(KEY+"_last",tag)}catch(e){}
+  document.querySelectorAll(".t").forEach(t=>t.remove());io.disconnect();
+  const m=$("marks");m.setAttribute("viewBox",`0 0 ${S.W} ${S.H}`);
+  S.tiles.forEach((t,i)=>{const d=document.createElement("div");d.className="t";d.dataset.i=i;$("page").insertBefore(d,m);io.observe(d)});
+  zoom=Math.min(1,($("view").clientWidth-20)/S.W*1);layout();
+  $("view").scrollTo(0,Math.max(0,S.y0*zoom-80));panel();draw()}
+function layout(){
+  const p=$("page");p.style.width=Math.round(S.W*zoom)+"px";p.style.height=Math.round(S.H*zoom)+"px";
+  document.querySelectorAll(".t").forEach(d=>{const[a,b]=S.tiles[d.dataset.i];const u=Math.round(a*zoom),v=Math.round(b*zoom);
+    d.style.top=u+"px";d.style.height=(v-u)+"px"});
+  $("zv").textContent=Math.round(zoom*100)+"%";document.querySelectorAll(".n").forEach(label)}
+function label(t){const f=14/zoom;t.setAttribute("font-size",f);t.setAttribute("stroke-width",f/4)}
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting&&!e.target.firstChild)fill(e.target)}),{root:$("view"),rootMargin:"1500px"});
+function fill(d){
+  const i=+d.dataset.i,[a,b]=S.tiles[i];const im=new Image();im.decoding="async";im.alt="";im.src=`sheets/${S.tag}/${String(i).padStart(3,"0")}.jpg`;d.append(im);
+  const s=el("svg",{viewBox:`0 ${a} ${S.W} ${b-a}`,preserveAspectRatio:"none"},null);
+  S.curves.forEach((c,k)=>{
+    const g=el("g",{"data-n":c.n},s),col=COL[k%COL.length];let P="",J="",lab=null;
+    for(const[y0,xs]of c.r){const y1=y0+xs.length-1;if(y1<a-1||y0>b)continue;
+      const u=Math.max(0,a-1-y0),v=Math.min(xs.length-1,b-y0);
+      for(let q=u;q<=v;q++)P+=(q===u?"M":"L")+xs[q]+" "+(y0+q);
+      if(!lab&&v-u>10)lab=[xs[Math.min(v,u+Math.round(40/zoom))],y0+Math.min(v,u+Math.round(40/zoom))]}
+    for(const[y,x0,x1]of c.j)if(y>=a-1&&y<=b)J+=`M${x0} ${y}L${x1} ${y+1}`;
+    if(P)el("path",{d:P,class:"c",stroke:col},g);if(J)el("path",{d:J,class:"j",stroke:col},g);
+    if(lab){const t=el("text",{x:lab[0]+10/zoom,y:lab[1],class:"n",fill:col},g);t.textContent=short(c.n);label(t)}});
+  d.append(s);vis(s)}
+function vis(root){(root||document).querySelectorAll("g[data-n]").forEach(g=>{const n=g.dataset.n;g.style.display=(solo?solo!==n:off.has(n))?"none":""})}
+function setZoom(z,cx,cy){
+  z=Math.max(.15,Math.min(3,z));const v=$("view"),p=$("page"),r=v.getBoundingClientRect();
+  cx=cx??r.left+r.width/2;cy=cy??r.top+r.height/2;const q=p.getBoundingClientRect(),x=(cx-q.left)/zoom,y=(cy-q.top)/zoom;
+  zoom=z;layout();const w=p.getBoundingClientRect();v.scrollLeft+=w.left+x*zoom-cx;v.scrollTop+=w.top+y*zoom-cy}
+
+// ── правая колонка ──────────────────────────────────────────────────────────────────────────────
+function panel(){
+  const d=st(S.tag),C=$("curves");C.textContent="";
+  S.curves.forEach(c=>{const r=document.createElement("div");r.className="cv"+(solo===c.n?" solo":"")+(d.wrong.includes(c.n)?" bad":"");
+    const k=document.createElement("input");k.type="checkbox";k.checked=solo?solo===c.n:!off.has(c.n);k.title="Показать или скрыть";k.setAttribute("aria-label","Показать "+c.n);
+    k.onchange=()=>{solo=null;k.checked?off.delete(c.n):off.add(c.n);vis();panel()};
+    const w=document.createElement("span");w.className="sw";w.style.background=colour(c.n);
+    const n=btn(c.n,"nm",()=>{solo=solo===c.n?null:c.n;vis();panel()});
+    const b=btn("вся неверна","bad",()=>{d.wrong=d.wrong.includes(c.n)?d.wrong.filter(x=>x!==c.n):[...d.wrong,c.n];store();panel()});press(b,d.wrong.includes(c.n));
+    r.append(k,w,n,b);C.append(r)});
+  const L=$("list");L.textContent="";$("mh").textContent=`Пометки на листе: ${d.marks.length}`;
+  d.marks.forEach((m,i)=>{const r=document.createElement("div");r.className="mk";const[a,b]=span(m);
+    const g=btn(`${i+1}. ${m.t==="err"?"Ошибка":"Верный ход"} · ${dtxt(a,b)}`+(m.c.length?` · ${m.c.map(short).join(", ")}`:"")+(m.k?` · ${m.k}`:"")+(m.note?` · ${m.note}`:""),"go",
+      ()=>{$("view").scrollTo({top:(a+b)/2*zoom-$("view").clientHeight/2,left:m.p[0][0]*zoom-$("view").clientWidth/2,behavior:"smooth"});cur=m;draw()});
+    const x=btn("×","x",()=>del(m));x.title="Удалить";r.append(g,x);L.append(r)});
+  press($("ok"),d.ok);$("ok").textContent=d.ok?"Лист проверен ✓":"Лист проверен";
+  $("prog").textContent=`Проверено листов: ${IDX.filter(s=>DB[s[0]]&&DB[s[0]].ok).length} из ${IDX.length}`;
+  [...$("sel").options].forEach(o=>{const s=IDX.find(s=>s[0]===o.value),q=DB[s[0]];o.textContent=(q&&q.ok?"✓ ":q&&(q.marks.length||q.wrong.length)?"• ":"")+s[0]+". "+s[1]})}
+const span=m=>{const y=m.p.map(p=>p[1]);return[Math.min(...y),Math.max(...y)]};
+
+// ── пометки ─────────────────────────────────────────────────────────────────────────────────────
+const path=p=>"M"+p.map(q=>q[0]+" "+q[1]).join("L");
+function draw(){
+  const s=$("marks");s.textContent="";s.setAttribute("class",tool==="hand"?"hand":tool==="rub"?"rub":"draw");
+  for(const m of st(S.tag).marks){const g=el("g",{class:`m ${m.t}${m===cur?" cur":""}`},s),d=path(m.p);
+    if(m.t==="fix")el("path",{d,class:"v b"},g);el("path",{d,class:"v"},g);
+    el("path",{d,class:"hit"},g).addEventListener("click",()=>{if(tool==="rub")del(m)})}}
+function del(m){const d=st(S.tag);undoStack.push(["del",m,d.marks.indexOf(m)]);d.marks=d.marks.filter(x=>x!==m);pop();store();panel();draw()}
+function undo(){const u=undoStack.pop();if(!u)return;const d=st(S.tag);
+  if(u[0]==="add")d.marks=d.marks.filter(x=>x!==u[1]);else d.marks.splice(u[2],0,u[1]);pop();store();panel();draw()}
+function setTool(t){tool=t;pop();for(const[k,b]of[["hand","tHand"],["err","tErr"],["fix","tFix"],["rub","tRub"]])press($(b),k===t);if(S)draw()}
+const pt=e=>{const r=$("page").getBoundingClientRect();return[Math.round((e.clientX-r.left)*S.W/r.width),Math.round((e.clientY-r.top)*S.H/r.height)]};
+let live=null;
+$("marks").addEventListener("pointerdown",e=>{if(e.button||(tool!=="err"&&tool!=="fix"))return;e.preventDefault();pop();
+  $("marks").setPointerCapture(e.pointerId);live={p:[pt(e)],e:el("path",{class:"v"},el("g",{class:"m "+tool},$("marks")))}});
+$("marks").addEventListener("pointermove",e=>{if(!live)return;
+  for(const c of(e.getCoalescedEvents&&e.getCoalescedEvents().length?e.getCoalescedEvents():[e])){const q=pt(c),l=live.p[live.p.length-1];
+    if(Math.hypot(q[0]-l[0],q[1]-l[1])*zoom>=2)live.p.push(q)}
+  live.e.setAttribute("d",path(live.p))});
+function finish(e){if(!live)return;let p=live.p;live=null;
+  const X=p.map(q=>q[0]),Y=p.map(q=>q[1]);
+  if(Math.max(Math.max(...X)-Math.min(...X),Math.max(...Y)-Math.min(...Y))*zoom<8){          // щелчок вместо обводки → кружок
+    if(tool==="fix"){draw();return}
+    const r=28/zoom,[x,y]=p[0];p=Array.from({length:25},(_,i)=>[Math.round(x+r*Math.cos(i*Math.PI/12)),Math.round(y+r*Math.sin(i*Math.PI/12))])}
+  const m={t:tool,p,c:tool==="fix"?(solo?[solo]:[]):inside(p),k:"",note:""};
+  if(m.c.length>1&&solo)m.c=m.c.filter(n=>n===solo);
+  st(S.tag).marks.push(m);undoStack.push(["add",m]);store();cur=m;panel();draw();ask(m,e.clientX,e.clientY)}
+$("marks").addEventListener("pointerup",finish);
+$("marks").addEventListener("pointercancel",()=>{live=null;draw()});
+$("page").addEventListener("pointermove",e=>{if(!S)return;const d=depth(pt(e)[1]);$("dep").textContent=d==null?"":d.toFixed(1)+" м"});
+function inside(p){                                          // кривые, у которых внутри обводки есть точки
+  const y=p.map(q=>q[1]),a=Math.min(...y),b=Math.max(...y),R=[];
+  const hit=(X,Y)=>{let k=false;for(let i=0,j=p.length-1;i<p.length;j=i++)if((p[i][1]>Y)!==(p[j][1]>Y)&&X<(p[j][0]-p[i][0])*(Y-p[i][1])/(p[j][1]-p[i][1])+p[i][0])k=!k;return k};
+  for(const c of S.curves){if(solo?solo!==c.n:off.has(c.n))continue;let n=0;
+    for(const[y0,xs]of c.r)for(let Y=Math.max(a,y0);Y<=Math.min(b,y0+xs.length-1);Y++)if(hit(xs[Y-y0],Y+.01))n++;
+    if(n>2)R.push(c.n)}
+  return R}
+function ask(m,x,y){
+  const p=$("pop");$("pk").hidden=m.t!=="err";$("pcq").textContent=m.t==="err"?"Какая кривая?":"Для какой кривой этот ход?";
+  const K=$("kinds"),W=$("which");K.textContent=W.textContent="";
+  KINDS.forEach(k=>{const b=btn(k,"",()=>{m.k=m.k===k?"":k;[...K.children].forEach(q=>press(q,q.textContent===m.k));store();panel()});press(b,m.k===k);K.append(b)});
+  S.curves.forEach(c=>{const b=btn("","",()=>{m.c=m.c.includes(c.n)?m.c.filter(q=>q!==c.n):[...m.c,c.n];press(b,m.c.includes(c.n));store();panel()});
+    const w=document.createElement("span");w.className="sw";w.style.background=colour(c.n);b.append(w,short(c.n));press(b,m.c.includes(c.n));W.append(b)});
+  $("note").value=m.note;$("note").oninput=()=>{m.note=$("note").value;store();panel()};$("pdel").onclick=()=>del(m);$("pok").onclick=pop;
+  p.hidden=false;const r=p.getBoundingClientRect();p.style.left=Math.max(8,Math.min(innerWidth-r.width-8,x+18))+"px";p.style.top=Math.max(8,Math.min(innerHeight-r.height-8,y+10))+"px"}
+function pop(){$("pop").hidden=true;if(cur){cur=null;if(S)draw()}}
+
+// ── управление ──────────────────────────────────────────────────────────────────────────────────
+IDX.forEach(s=>{const o=document.createElement("option");o.value=s[0];o.textContent=s[0]+". "+s[1];$("sel").append(o)});
+const step=d=>{const i=IDX.findIndex(s=>s[0]===S.tag)+d;if(IDX[i])open_(IDX[i][0])};
+$("sel").onchange=e=>open_(e.target.value);$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
+$("tHand").onclick=()=>setTool("hand");$("tErr").onclick=()=>setTool("err");$("tFix").onclick=()=>setTool("fix");$("tRub").onclick=()=>setTool("rub");$("undo").onclick=undo;
+const hide=v=>{$("page").classList.toggle("off",v);press($("hide"),v)};
+$("hide").onclick=()=>hide(!$("page").classList.contains("off"));
+$("lw").oninput=e=>document.documentElement.style.setProperty("--lw",e.target.value+"px");
+$("zi").onclick=()=>setZoom(zoom*1.25);$("zo").onclick=()=>setZoom(zoom/1.25);
+$("view").addEventListener("wheel",e=>{if(e.ctrlKey){e.preventDefault();setZoom(zoom*(e.deltaY<0?1.15:1/1.15),e.clientX,e.clientY)}},{passive:false});
+$("ok").onclick=()=>{const d=st(S.tag);d.ok=!d.ok;store();panel()};
+addEventListener("keydown",e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&e.target.type!=="range"&&e.target.type!=="checkbox"){if(e.key==="Enter"||e.key==="Escape")pop();return}
+  if(e.code==="Space"){e.preventDefault();if(!e.repeat)hide(true)}
+  else if((e.ctrlKey||e.metaKey)&&e.code==="KeyZ"){e.preventDefault();undo()}
+  else if(e.key==="Escape")pop();
+  else if(!e.ctrlKey&&"1234".includes(e.key))setTool(["hand","err","fix","rub"][+e.key-1])});
+addEventListener("keyup",e=>{if(e.code==="Space"&&!/INPUT/.test(e.target.tagName)){e.preventDefault();hide(false)}});
+$("save").onclick=()=>{const d=new Date(),z=n=>String(n).padStart(2,"0");
+  const out={set:KEY,saved:d.toISOString(),names:Object.fromEntries(IDX),sheets:Object.fromEntries(Object.entries(DB).filter(([,v])=>v.ok||v.marks.length||v.wrong.length))};
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(out)],{type:"application/json"}));
+  a.download=`РАЗМЕТКА_${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5e3)};
+$("load").onclick=()=>$("file").click();
+$("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const j=JSON.parse(await f.text());if(j.set!==KEY)throw 0;
+  if(Object.keys(DB).length&&!confirm("Заменить пометки на этих листах теми, что в файле?"))return;Object.assign(DB,j.sheets);store();panel();draw()}
+  catch(x){alert("Это не файл разметки для этого набора листов.")}e.target.value=""};
+if(!canStore)alert("Этот браузер не сохраняет пометки сам. Нажимайте «Сохранить разметку» перед закрытием страницы.");
+setTool("err");let last=null;try{last=localStorage.getItem(KEY+"_last")}catch(e){}
+open_(IDX.some(s=>s[0]===last)?last:IDX[0][0]);
+</script>
+</body>
+</html>
