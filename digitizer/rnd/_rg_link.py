@@ -5,6 +5,8 @@ r"""_rg_link.py — §6.411 ШАГ 2: сшивка кусков. Связи «к
   _rg_link.py solve [--lam 30] → честные пути у слотов без кандидата / с кандидатом
 """
 import sys, argparse, json, pickle, time
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")                                  # иначе каждый процесс резервирует 1.6 ГБ под 32 потока
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
 from pathlib import Path

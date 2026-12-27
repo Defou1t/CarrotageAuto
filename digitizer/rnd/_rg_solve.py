@@ -3,6 +3,8 @@ r"""_rg_solve.py — §6.411 ШАГ 2: K путей трека сразу по �
   _rg_solve.py [--lam 30] [--restart 6] [--pair hand|gbm|oracle] [--link gbm|oracle]
 """
 import sys, argparse, json, pickle, time
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")                                  # иначе каждый процесс резервирует 1.6 ГБ под 32 потока
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
 from pathlib import Path
@@ -14,16 +16,20 @@ FE = OUT / "feats"
 BIN = 25
 
 
+def link_x(r):
+    """признаки связи: геометрия и след туши (_rg_link) + вид: разности ручных отпечатков и расстояние по сети"""
+    if not len(r["IJ"]): return np.zeros((0, r["F"].shape[1] + 10))
+    i, j = r["IJ"].T; d = np.abs(r["V"][i] - r["V"][j]); q = ((r["Q"][i] - r["Q"][j]) ** 2).sum(1) if "Q" in r else np.zeros(len(i)); return np.concatenate([r["F"], d, q[:, None]], 1)
+
+
 def link_prob(recs, seed=0):
     """вероятность связи для каждого листа — модель, не видевшая его скважину"""
     from sklearn.ensemble import HistGradientBoostingClassifier as H
-    W = sorted({r["well"] for r in recs}); fo = {w: i % 5 for i, w in enumerate(np.random.default_rng(seed).permutation(W))}; out = [None] * len(recs)
+    fo = folds_of(recs, seed); out = [None] * len(recs); X = [link_x(r) for r in recs]
     for k in range(5):
-        X = np.concatenate([r["F"] for r in recs if fo[r["well"]] != k]); y = np.concatenate([r["lab"] for r in recs if fo[r["well"]] != k])
-        m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(X, y)
+        tr = [q for q, r in enumerate(recs) if fo[r["well"]] != k]; m = H(max_iter=250, learning_rate=.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0).fit(np.concatenate([X[q] for q in tr]), np.concatenate([recs[q]["lab"] for q in tr]))
         for q, r in enumerate(recs):
-            if fo[r["well"]] == k:
-                out[q] = m.predict_proba(r["F"])[:, 1] if len(r["F"]) else np.zeros(0)
+            if fo[r["well"]] == k: out[q] = m.predict_proba(X[q])[:, 1] if len(X[q]) else np.zeros(0)
     return out
 
 
@@ -68,7 +74,12 @@ def loc_feats(r, i, j):
     """признаки местного перехода «кусок до слияния → кусок после»: ход + вид"""
     e, b = r["E"][i], r["B"][j]; dy = max(r["T"][j]["y0"] - r["T"][i]["y1"], 0); dx = b["x"] - e["x"]; c = lambda s: np.clip(s, -40, 40); u, v = r["V"][i], r["V"][j]
     return [min(abs(dx - c(e["s"]) * dy), abs(dx - c(b["s"]) * dy), abs(dx)), abs(dx), abs(dx - c(e["sl"]) * dy), abs(e["s"] - b["s"]), abs(e["sl"] - b["sl"]), dy, float(np.linalg.norm(u[:3] - v[:3])), float(np.abs(u[:3] - v[:3]).max()),
-            float(abs((u[0] - u[2]) - (v[0] - v[2]))), float(np.linalg.norm(u[3:6] - v[3:6])), abs(u[6] - v[6]), abs(u[7] - v[7]), abs(u[8] - v[8]), min(len(r["T"][i]["c"]), 300), min(len(r["T"][j]["c"]), 300)]
+            float(abs((u[0] - u[2]) - (v[0] - v[2]))), float(np.linalg.norm(u[3:6] - v[3:6])), abs(u[6] - v[6]), abs(u[7] - v[7]), abs(u[8] - v[8]), min(len(r["T"][i]["c"]), 300), min(len(r["T"][j]["c"]), 300), float(((r["Q"][i] - r["Q"][j]) ** 2).sum()) if "Q" in r else 0.0]
+
+
+def sqd(r, i, j):
+    """квадраты разностей отпечатков: 9 ручных чисел и (если есть) расстояние по сети"""
+    d = (r["V"][i] - r["V"][j]) ** 2; return np.append(d, ((r["Q"][i] - r["Q"][j]) ** 2).sum()) if "Q" in r else d
 
 
 def merges(r, cap=400):
@@ -96,12 +107,12 @@ def ident_models(recs, seed=0):
         S = [i for i, o in enumerate(r["own"]) if len(o) == 1 and len(r["T"][i]["c"]) >= 15]; g = [next(iter(r["own"][i])) for i in S]; X, y = [], []
         if len(set(g)) >= 2:
             for a, b in rng.integers(0, len(S), (1500, 2)):
-                if a != b: X.append((r["V"][S[a]] - r["V"][S[b]]) ** 2); y.append(g[a] != g[b])
-        M = merges(r); D.append((np.array(X).reshape(-1, 9), np.array(y, bool), M, np.array([loc_feats(r, i, j) for a1, b1, a2, b2 in M for i, j in ((a1, a2), (b1, b2), (a1, b2), (b1, a2))]).reshape(-1, 15)))
+                if a != b: X.append(sqd(r, S[a], S[b])); y.append(g[a] != g[b])
+        M = merges(r); nf = 10 if "Q" in r else 9; D.append((np.array(X).reshape(-1, nf), np.array(y, bool), M, np.array([loc_feats(r, i, j) for a1, b1, a2, b2 in M for i, j in ((a1, a2), (b1, b2), (a1, b2), (b1, a2))]).reshape(-1, 16)))
     out = [None] * len(recs); P, Y, ok = [], [], []
     for k in range(5):
         tr = [q for q, r in enumerate(recs) if fo[r["well"]] != k]; X = np.concatenate([D[q][0] for q in tr]); y = np.concatenate([D[q][1] for q in tr]); s = X.mean(0) + 1e-6
-        w = np.zeros(9); act = list(range(9))                                                    # веса метрики неотрицательны: отрицательные выбрасываем
+        w = np.zeros(nf); act = list(range(nf))                                                    # веса метрики неотрицательны: отрицательные выбрасываем
         while act:
             m = LR(max_iter=500, class_weight="balanced").fit(X[:, act] / s[act], y)
             if (m.coef_[0] >= 0).all(): w[act] = m.coef_[0] / s[act]; break
@@ -177,12 +188,14 @@ def solve_one(job):
     from _cand_ceiling import _tree, dense_tr
     from _line_choice_scan import honest_d
     f, p, a = job; r = pickle.load(open(f, "rb")); t0 = time.time(); r["k"] += a["kplus"]
+    if a["emb"]: r["Q"] = np.load(OUT / "emb_vec" / a["emb"] / (Path(f).stem + ".npy"))
     if a["link"] == "oracle": p = np.where(r["lab"], .98, .002)
     fl, N = flow(r, p, a["lam"], a["restart"]); sh = {}
     if a["pair"] == "ident":
-        from _rg_ident import identify
+        from _rg_ident import identify, reroute
         w, h = a["mod"]; L = np.array([len(t["c"]) for t in r["T"]], float); loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1))
-        P = identify(r, fl, N, dict(E=r["V"] * np.sqrt(w), L=L, T=a["temp"]), loc, w_id=a["wid"])
+        sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9])] + ([r["Q"] * np.sqrt(w[9])] if "Q" in r else []), 1), L=L, T=a["temp"]); P = identify(r, fl, N, sm, loc, w_id=a["wid"])
+        if a["sweeps"]: P = reroute(r, P, p, sm, a["lam"], a["restart"], eta=a["eta"], sweeps=a["sweeps"])
     else:
         P = untangle(r, fl, N, a["pair"])
     for q in P:
@@ -203,22 +216,28 @@ def pack(tr):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("--lam", type=float, nargs="+", default=[30.0]); ap.add_argument("--restart", type=float, default=6.0)
-    ap.add_argument("--pair", default="hand"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); ap.add_argument("--procs", default=5); ap.add_argument("--dir", default="feats"); ap.add_argument("--kplus", type=int, default=0); ap.add_argument("--temp", type=float, default=60.0); ap.add_argument("--wid", type=float, default=1.0); a = ap.parse_args(); t0 = time.time()
-    fs = sorted((OUT / a.dir).glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; PR = link_prob(recs)
+    ap = argparse.ArgumentParser(); ap.add_argument("--lam", type=float, nargs="+", default=[30.0]); ap.add_argument("--restart", type=float, default=60.0)
+    ap.add_argument("--pair", default="ident"); ap.add_argument("--link", default="gbm"); ap.add_argument("--save", default=""); ap.add_argument("--procs", default=5); ap.add_argument("--dir", default="feats_b"); ap.add_argument("--kplus", type=int, default=0); ap.add_argument("--temp", type=float, default=60.0); ap.add_argument("--emb", default=""); ap.add_argument("--sweeps", type=int, default=0); ap.add_argument("--eta", type=float, default=1.0); ap.add_argument("--wid", type=float, default=1.0); a = ap.parse_args(); t0 = time.time()
+    fs = sorted((OUT / a.dir).glob("*.pkl")); recs = [pickle.load(open(f, "rb")) for f in fs]; ch = OUT / f"models_{a.dir}_{a.emb or 'hand'}.pkl"
+    if a.emb:
+        for f, r in zip(fs, recs): r["Q"] = np.load(OUT / "emb_vec" / a.emb / (f.stem + ".npy"))
+    if ch.exists(): PR, MDI, au, ac, nm = pickle.load(open(ch, "rb"))                                      # модели одни для всех настроек решателя
+    else:
+        PR = link_prob(recs); MDI, au, ac, nm = ident_models(recs); pickle.dump((PR, MDI, au, ac, nm), open(ch, "wb"), protocol=4)
     from sklearn.metrics import roc_auc_score
     print(f"связь вне скважины: AUC {roc_auc_score(np.concatenate([r['lab'] for r in recs]), np.concatenate(PR)):.4f}; {time.time() - t0:.0f} с")
     MD = [None] * len(recs)
     if a.pair == "ident":
-        MD, au, ac, n = ident_models(recs); print(f"вне скважины: отпечаток «та же линия» на любом расстоянии — AUC {au:.3f}; местный переход на слиянии верен {ac:.1%} из {n}; {time.time() - t0:.0f} с")
+        MD = MDI; print(f"вне скважины: отпечаток «та же линия» на любом расстоянии — AUC {au:.3f}; местный переход на слиянии верен {ac:.1%} из {nm}; {time.time() - t0:.0f} с")
     if a.save: (OUT / a.save).mkdir(parents=True, exist_ok=True)
+    os.environ["OMP_NUM_THREADS"] = "1"                                                    # у рабочих — один поток (своё обучение выше — на всех)
     with Pool(int(a.procs)) as pool:
         for lam in a.lam:
             jobs = sorted([(str(f), p, dict(vars(a), lam=lam, mod=m)) for f, p, m in zip(fs, PR, MD)], key=lambda j: -len(j[1])); R = list(pool.imap_unordered(solve_one, jobs))
             X = [x for r, _ in R for x in r]; h = lambda had: [x[4] for x in X if x[3] == had]
-            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}{f" T{a.temp:g} w{a.wid:g}" if a.pair == "ident" else ""}, K+{a.kplus}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
+            print(f"λ {lam:g}, разрыв {a.restart:g}, связь {a.link}, разбор {a.pair}{f" T{a.temp:g} w{a.wid:g} {a.emb} перепроведений {a.sweeps} η{a.eta:g}" if a.pair == "ident" else ""}, K+{a.kplus}: без честного кандидата {sum(h(False))}/{len(h(False))} = {np.mean(h(False)):.1%}; "
                   f"контроль {sum(h(True))}/{len(h(True))} = {np.mean(h(True)):.1%}; {time.time() - t0:.0f} с")
-            json.dump(X, open(OUT / f"solve_{a.dir}_{a.link}_{a.pair}_{lam:g}_{a.restart:g}_k{a.kplus}{f"_T{a.temp:g}_w{a.wid:g}" if a.pair == "ident" else ""}.json", "w", encoding="utf-8"), ensure_ascii=False)
+            json.dump(X, open(OUT / f"solve_{a.dir}_{a.link}_{a.pair}_{lam:g}_{a.restart:g}_k{a.kplus}{f"_T{a.temp:g}_w{a.wid:g}_{a.emb}_s{a.sweeps}_e{a.eta:g}" if a.pair == "ident" else ""}.json", "w", encoding="utf-8"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

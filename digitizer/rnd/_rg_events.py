@@ -6,6 +6,8 @@ r"""_rg_events.py — §6.411 ТЕСТ СЛИЯНИЙ: две линии сош�
   _rg_events.py build [--shard i/n] [--test]   → taskS/rungraph/events/<карта>.npz
 """
 import sys, argparse, json, pickle, time
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")                                  # иначе каждый процесс резервирует 1.6 ГБ под 32 потока
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
 from pathlib import Path

@@ -106,3 +106,36 @@ def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, w_id=1.0, w_loc=1.0
         if best is None or c < best[0]: best = (c, l0, Z)
     _, P = spread(best[1], best[2])
     return [P[l] for l in range(K)]
+
+
+def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02):
+    """поочерёдное перепроведение: линия снимается и ведётся заново лучшим путём по графу кусков (динамика по DAG): награда — строки туши плюс
+    сходство с её отпечатком против отпечатков остальных; кусок, занятый другой линией, награды не даёт (слияние разрешено, выгоды нет)"""
+    T, E, L = r["T"], sim["E"], sim["L"]; N, K = len(T), len(P); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); od = np.argsort(Y0, kind="stable"); oe = np.argsort(Y1, kind="stable")
+    ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); inl = [[] for _ in range(N)]; w = np.minimum(L, cap) / sim["T"]
+    for (i, j), c in zip(r["IJ"], lam * -np.log(np.clip(q, 1e-4, 1))): inl[int(j)].append((int(i), float(c)))
+    P = [list(x) for x in P]
+    for sw in range(sweeps):
+        use = np.zeros(N, int); ch = False
+        for x in P: use[x] += 1
+        MU = np.full((K, E.shape[1]), np.nan)
+        for l, x in enumerate(P):
+            v = [i for i in x if use[i] == 1 and L[i] >= 10] or list(x)
+            if v: MU[l] = np.average(E[v], axis=0, weights=np.minimum(L[v], cap))
+        D = np.stack([((E - m) ** 2).sum(1) if not np.isnan(m).any() else np.full(N, 9.) for m in MU], 1)
+        for l in np.argsort([ink[x].sum() if x else 0 for x in P]):
+            use[P[l]] -= 1; ot = np.delete(D, l, 1); id_ = (ot.min(1) - D[:, l]) if K > 1 else np.zeros(N); R = np.where(use > 0, -share * L, ink + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.empty(N); bk = np.full(N, -1); best, bi, z = 0.0, -1, 0
+            for i in od.tolist():
+                while z < N and Y1[oe[z]] < Y0[i]:                        # лучший путь, законченный выше (через разрыв)
+                    k = oe[z]; z += 1
+                    if S[k] > best: best, bi = S[k], k
+                s, b = 0.0, -1
+                if bi >= 0 and best - lam * restart > s: s, b = best - lam * restart, bi
+                for j, c in inl[i]:
+                    if S[j] - c > s and Y0[j] < Y0[i]: s, b = S[j] - c, j
+                S[i] = s + R[i]; bk[i] = b
+            i = int(np.argmax(S)); x = []
+            while i >= 0: x.append(int(i)); i = bk[i]
+            x = x[::-1]; ch |= x != P[l]; P[l] = x; use[x] += 1
+        if not ch: break
+    return P

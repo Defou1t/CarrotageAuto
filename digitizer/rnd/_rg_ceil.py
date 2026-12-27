@@ -1,5 +1,7 @@
 r"""_rg_ceil.py — §6.411: потолок идеальной сшивки кусков мерой приёмки (3 px на плоскости, покрытие ≥ 0.9), параллельно по листам."""
 import sys, json
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")                                  # иначе каждый процесс резервирует 1.6 ГБ под 32 потока
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
 import numpy as np

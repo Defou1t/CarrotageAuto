@@ -4,6 +4,8 @@ r"""_rg_crops.py — §6.411: обучающие кадры для сети-«о
   _rg_crops.py [--procs 8] [--loop]      → taskS/rungraph/crops/<карта>.npz (продолжаемо; --loop — ждать новые карты до конца счёта карт)
 """
 import sys, argparse, json, time
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")                                  # иначе каждый процесс резервирует 1.6 ГБ под 32 потока
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path[:0] = [r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"]
 from pathlib import Path
