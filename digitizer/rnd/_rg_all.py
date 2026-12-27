@@ -226,12 +226,20 @@ def cmd_models(a):
 MODS = {}
 
 
+def honest_fast(ct, tc, gt, tg):
+    """ответ `_line_choice_scan.honest_d` (да / нет) без лишней работы: покрытие — сразу, расстояния — не дальше 4 px, дерево пути строится, только если нужно"""
+    com = np.array([y for y in gt if y in ct], int)
+    if len(com) < 30 or len(com) / max(1, len(gt)) < .9: return False
+    d, _ = tg.query(np.stack([com, [ct[int(y)] for y in com]], 1).astype(float), distance_upper_bound=4.0)
+    if not np.median(d) <= 3: return False
+    d, _ = tc().query(np.stack([com, [gt[int(y)] for y in com]], 1).astype(float), distance_upper_bound=4.0); return bool(np.median(d) <= 3)
+
+
 def solve_track(job):
     """решения трека — тем же кодом, что в проде (`auto.joint_trace.solve`); честность путей по слотам — для критерия (а)"""
     from extract_nlgx import extract
     from _multi_replica_probe import dense
     from _cand_ceiling import _tree
-    from _line_choice_scan import honest_d
     from _rg_events import src
     from _rg_solve import pack
     from auto.joint_trace import solve
@@ -239,11 +247,14 @@ def solve_track(job):
     try:
         if (emb, k) not in MODS: MODS[emb, k] = pickle.load(open(ALL / "models" / f"{emb}_{k}.pkl", "rb"))
         r = rec_of(stem, emb); D = solve(r, MODS[emb, k], a["opt"]); res = dict(sheet=r["sheet"], track=r["track"], k=r["k"], set=r["set"], slots=r["slots"], paths=[pack(d) for d, _ in D], conf=[z for _, z in D], hon=[])
-        G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"]}; TR = [_tree(d) for d, _ in D]
+        G = {c["name"]: dense(c) for c in extract(str(src()[r["sheet"]]))["curves"]}; TR = {}
+        def tree(i):
+            if i not in TR: TR[i] = _tree(D[i][0])
+            return TR[i]
         for s in r["slots"]:
             g = G.get(s["name"])
             if not s["truth"] or not g or len(g) < 50: continue
-            tg = _tree(g); res["hon"].append((s["name"], bool(s["had"]), bool(s["out"]), [bool(honest_d(d, t, g, tg)[0]) for (d, _), t in zip(D, TR)]))
+            tg = _tree(g); res["hon"].append((s["name"], bool(s["had"]), bool(s["out"]), [honest_fast(d, lambda i=i: tree(i), g, tg) for i, (d, _) in enumerate(D)]))
         pickle.dump(res, open(f.with_suffix(".tmp"), "wb"), protocol=4); f.with_suffix(".tmp").replace(f); k0 = [c["set"] == 0 for c in res["conf"]]; return stem, [(h[1], h[2], any(x and y for x, y in zip(h[3], k0)), any(h[3])) for h in res["hon"]], res["set"], time.time() - t0
     except Exception as e:
         return stem, f"{type(e).__name__}: {e}", "", time.time() - t0
@@ -290,10 +301,11 @@ def cmd_solve(a):
         for s, x, st, sec in p.imap_unordered(solve_track, [(s, a.name, F.get(W[s], UNK), opt) for s in fs]):
             n += 1
             if isinstance(x, str): print("  ПРОПУСК", s[:50], x[:140])
-            else: R += x
             if n % 100 == 0: print(f"  {n} / {len(fs)}, {time.time() - T0:.0f} с")
-    A = np.array(R, bool).reshape(-1, 4)
-    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}; все решения вместе — {A[m, 3].sum()} = {A[m, 3].mean() if m.any() else 0:.1%}")
+    for f in d.glob("*.pkl"):                                                               # сводка — по всем файлам, не только по этому запуску
+        r = pickle.load(open(f, "rb")); k0 = [c["set"] == 0 for c in r["conf"]]; R += [(h[1], h[2], any(x and y for x, y in zip(h[3], k0)), any(h[3]), r["sheet"] in hA) for h in r["hon"]]
+    A = np.array(R, bool).reshape(-1, 5)
+    for nm, m in (("без честного кандидата", ~A[:, 0]), ("кандидат есть, выдача нечестна", A[:, 0] & ~A[:, 1]), ("выдача честна", A[:, 0] & A[:, 1]), ("  сорт A, без честного кандидата", ~A[:, 0] & A[:, 4]), ("  сорт A, выдача честна", A[:, 0] & A[:, 1] & A[:, 4])): print(f"  {nm}: честный путь среди K у {A[m, 2].sum()} из {m.sum()} = {A[m, 2].mean() if m.any() else 0:.1%}; все решения вместе — {A[m, 3].sum()} = {A[m, 3].mean() if m.any() else 0:.1%}")
     print(f"треков {n}, {time.time() - T0:.0f} с\n=== RGSOLVE DONE ===")
 
 
