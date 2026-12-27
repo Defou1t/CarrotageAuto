@@ -61,8 +61,29 @@ def cmd_cache(a):
 def scan_one(job):
     try:
         return _scan(job)
-    except Exception as e:
-        return job[0], f"{type(e).__name__}: {str(e)[:140]}"
+    except Exception as e:                                                                 # лист остаётся в наборе со старыми кандидатами — иначе сдвинутся фолды скважин
+        try:
+            rec = pickle.load(open(job[0], "rb")); rec["joint"] = {}; rec["n_old"] = len(rec["cands"]); of = Path(job[2]) / Path(job[0]).name; pickle.dump(rec, open(of.with_suffix(".tmp"), "wb"), protocol=4); of.with_suffix(".tmp").replace(of); add = "перенесён без новых кандидатов"
+        except Exception as e2:
+            add = f"⛔ и не перенесён: {type(e2).__name__}"
+        return job[0], f"{type(e).__name__}: {str(e)[:140]} — {add}"
+
+
+def ahead(J, done, lead):
+    """сканы и кэши следующих листов — в память системы заранее и по одному файлу: рабочие не дёргают головку диска наперегонки"""
+    for i, (recf, _, _, tdir, ex) in enumerate(J):
+        while i > done[0] + lead:
+            time.sleep(.2)
+        if i < done[0]:
+            continue
+        try:
+            key = sheet_dir(src()[pickle.load(open(recf, "rb"))["sheet"]]); c = pickle.load(open(TS / tdir / (key + ".pkl"), "rb"))
+            for q in [c["image"]] + [TS / d / (key + ".pkl") for d in dict(ex)]:
+                if os.path.exists(q):
+                    with open(q, "rb", buffering=0) as h:
+                        while h.read(1 << 24): pass
+        except Exception:
+            pass
 
 
 def _scan(job):
@@ -129,9 +150,11 @@ def cmd_scan(a):
     for d, td, ex in (("line_choice", "tcache", XF), ("line_choice_out", "tcache_out", XO)):
         o = TS / f"{d}_{a.sfx}"; o.mkdir(exist_ok=True); J += [(str(f), a.name, str(o), td, ex) for f in sorted((TS / f"{d}_r").glob("*.pkl")) if not (o / f.name).exists()]
     if a.limit: J = [J[int(i)] for i in np.linspace(0, len(J) - 1, a.limit)]
+    from threading import Thread
+    done = [0]; Thread(target=ahead, args=(J, done, a.procs + 8), daemon=True).start()
     with Pool(a.procs) as p:
         for f, c in p.imap_unordered(scan_one, J):
-            n += 1; k += c if isinstance(c, int) else 0
+            n += 1; done[0] = n; k += c if isinstance(c, int) else 0
             if isinstance(c, str): print("  ПРОПУСК", Path(f).stem, c)
             if n % 200 == 0: print(f"  {n} / {len(J)}, новых кандидатов {k}, {time.time() - T0:.0f} с")
     print(f"★ скан: листов {n}, новых кандидатов {k}, {time.time() - T0:.0f} с\n=== RGSCAN DONE ===")
