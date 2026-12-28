@@ -511,7 +511,22 @@ def stage2(train_sheets, test_sheets, nf_inner):
     return m2.predict_proba(X2[te])[:, 1], te, (ma, mn, m2)
 
 
+def _mem():
+    """выделенная память процесса, ГБ (сейчас / пик) — 27.12: обучение рядом с повтором упало по памяти"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class _C(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("pf", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("pws", "ws", "a", "b", "c", "d", "e", "peak", "priv")]
+        c = _C(); c.cb = ctypes.sizeof(c); k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = wintypes.HANDLE
+        f = ctypes.windll.psapi.GetProcessMemoryInfo; f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]; f(k.GetCurrentProcess(), ctypes.byref(c), c.cb)
+        return f"память {c.priv / 1e9:.1f} ГБ, пик {c.peak / 1e9:.1f}"
+    except Exception as e:
+        return f"память ? ({type(e).__name__})"
+
+
 RECD = {rec["sheet"]: rec for rec in RECS}
+print(f"строк {len(ROWS)}, признаков {X_ALL.shape[1]}; {_mem()}")
 if a.feat == "all":
     P = oof(ALLC)
 elif a.feat == "nocur":
@@ -526,7 +541,7 @@ else:
         p2, te, MODELS[k] = stage2([x for x in fs if FOLD[well(x)] != k] + sorted(out_train(k)), [x for x in fs if FOLD[well(x)] == k],
                                    a.folds - 1)
         P[te] = p2
-        print(f"  второй ярус: фолд {k} готов")
+        print(f"  второй ярус: фолд {k} готов; {_mem()}")
     if a.prod_all:                                       # §6.302: модель ТОЛЬКО для прода — ещё и сорт A с листами его скважин (сорт A тогда «свой»)
         _all = fs + sorted(out_train()) + [x for x in ROWS_OF if x in HOLD] + sorted(x for x in OUT if well(x) in HOLD_W)
         p2, te, MODELS[None] = stage2(sorted(set(_all)), [x for x in ROWS_OF if x in HOLD], a.folds)

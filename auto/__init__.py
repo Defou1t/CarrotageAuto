@@ -37,6 +37,20 @@ for _stream in ("stdout", "stderr"):
         pass
 del _stream, _s
 
+# numpy 2.3–2.4: `np.unique` от массива float без return_* теряет в памяти копию массива на КАЖДЫЙ вызов (28.12: обучение бустинга, где он
+# зовётся на каждый признак, раздувалось с 4 до 54 ГБ и падало). Для float идём прежним путём — сортировкой; ответ побитово тот же.
+try:
+    import numpy as _np
+    if _np.lib.NumpyVersion(_np.__version__) >= "2.3.0":
+        import numpy.lib._arraysetops_impl as _au
+        if hasattr(_au, "_unique_hash") and not getattr(_au._unique_hash, "no_leak", False):
+            def _uh(ar, *args, _old=_au._unique_hash, **kw):
+                return NotImplemented if getattr(getattr(ar, "dtype", None), "kind", "") in "fc" else _old(ar, *args, **kw)
+            _uh.no_leak = True
+            _au._unique_hash = _uh
+except Exception:                                          # другая сборка numpy — остаёмся на его пути
+    pass
+
 # Bootstrap: проверенный фундамент лежит в соседнем ../digitizer как ПЛОСКИЕ модули
 # (extract_nlgx, write_nlgx, dataset, decode_levels, behavior_priors, detect_masks, ...),
 # которые импортируются по имени. Кладём их каталог на путь один раз (как делает ../run.py).

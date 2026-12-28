@@ -148,11 +148,23 @@ def _scan(job):
     rec["joint"] = jo; rec["n_old"] = n0; pickle.dump(rec, open(of.with_suffix(".tmp"), "wb"), protocol=4); of.with_suffix(".tmp").replace(of); return recf, len(CS) - n0
 
 
+def whole(f):
+    """файл дописан до конца? После обрыва питания последние файлы остаются на месте, но забиты нулями (28.12: лист cb53177c04c72ee2)"""
+    n = f.stat().st_size
+    with open(f, "rb") as h:
+        x = h.read(2); h.seek(max(0, n - 64)); y = h.read()
+    return (x == b"PK" and b"PK\x05\x06" in y) if f.suffix == ".npz" else (x[:1] == b"\x80" and y[-1:] == b".")
+
+
 def cmd_scan(a):
     from multiprocessing import Pool
     (ALL / "tpatch" / a.name).mkdir(parents=True, exist_ok=True); J = []; T0 = time.time(); n = k = 0
     for d, td, ex in (("line_choice", "tcache", XF), ("line_choice_out", "tcache_out", XO)):
-        o = TS / f"{d}_{a.sfx}"; o.mkdir(exist_ok=True); J += [(str(f), a.name, str(o), td, ex) for f in sorted((TS / f"{d}_r").glob("*.pkl")) if not (o / f.name).exists()]
+        o = TS / f"{d}_{a.sfx}"; o.mkdir(exist_ok=True)
+        for f in o.glob("*.pkl"):                                                          # обрывки — пересчитать вместе с кусочками для сети
+            q = ALL / "tpatch" / a.name / (f.stem + ".npz")
+            if not whole(f) or (q.exists() and not whole(q)): print("  обрывок после сбоя питания, пересчёт:", f.stem); f.unlink(); q.unlink(missing_ok=True)
+        J += [(str(f), a.name, str(o), td, ex) for f in sorted((TS / f"{d}_r").glob("*.pkl")) if not (o / f.name).exists()]
     if a.limit: J = [J[int(i)] for i in np.linspace(0, len(J) - 1, a.limit)]
     from threading import Thread
     done = [0]; Thread(target=ahead, args=(J, done, a.procs + 8), daemon=True).start()
