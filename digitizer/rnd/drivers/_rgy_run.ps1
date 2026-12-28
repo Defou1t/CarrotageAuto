@@ -40,7 +40,7 @@ foreach ($r in @(@('f', 'rungraph/ab_f.txt', "$ts/tcache", $xf, $spec), @('o', '
 
   if (Has $log "[replay_$($r[0])] готово") { continue }
 
-  $ps = @(); foreach ($i in 0..2) { $nm = "rp_$($r[0])$i"; $ps += ,@($nm, (Go $nm (@('_trace_cache.py','replay','--sheets',$r[1],'--cache',$r[2],'--extra-cache') + $r[3] + @('--out',"$ts/rp_lvl",'--conf',"$ts/conf_tcache.pkl",'--mode',$r[4],'--shard',"$i/3",'--resume')))); Start-Sleep -Seconds 15 }
+  $ps = @(); foreach ($i in 0..2) { if ($i -eq 2) { while (-not (Test-Path "$rg/GO_3.txt")) { Start-Sleep -Seconds 10 } }; $nm = "rp_$($r[0])$i"; $ps += ,@($nm, (Go $nm (@('_trace_cache.py','replay','--sheets',$r[1],'--cache',$r[2],'--extra-cache') + $r[3] + @('--out',"$ts/rp_lvl",'--conf',"$ts/conf_tcache.pkl",'--mode',$r[4],'--shard',"$i/3",'--resume')))); Start-Sleep -Seconds 15 }
 
   foreach ($q in $ps) { Fin $q[0] $q[1] }
 

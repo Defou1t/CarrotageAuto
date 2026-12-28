@@ -83,6 +83,7 @@ $jobs = @(
   @{ task='nds_rgrev';       log='F:\nds\output\taskS\_rgrev.log';       done='=== RGREV DONE ===' },
   @{ task='nds_rgx';         log='F:\nds\output\taskS\_rgx.log';         done='=== RGX DONE ===' },
   @{ task='nds_rgy';         log='F:\nds\output\taskS\_rgy.log';         done='=== RGY DONE ===' },
+  @{ task='nds_rgz';         log='F:\nds\output\taskS\_rgz.log';         done='=== RGZ DONE ===' },
   @{ task='nds_rgab';        log='F:\nds\output\taskS\_rgab.log';        done='=== RGAB DONE ===' }
 )
 foreach ($j in $jobs) {

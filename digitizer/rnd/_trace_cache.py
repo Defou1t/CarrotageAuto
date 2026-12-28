@@ -263,7 +263,8 @@ def cmd_replay():
             CONF.update(pickle.load(open(part, "rb")))
     if a.conf:
         print(f"★ уверенность декодера: {len(CONF)} листов из {a.conf}")
-    SPEC = dict(a.mode_specs); resumed = 0
+    SPEC = dict(a.mode_specs); resumed = 0; _k = 0; _pk = _hold = 0.0
+    from _final_run import _mem
 
     def _ok(nm, n):                                       # 08.11: лист этого режима уже выдан тем же описанием режима
         d = Path(a.out) / nm / sheet_dir(n); mk = d / "_replay_ok.txt"
@@ -364,15 +365,19 @@ def cmd_replay():
                     E.emit_into_frame(traces, c["frame_nlgx"], c["frame"], out, c["stem"], cfg.mnemonics,
                                       image=c["image"], las=False, cv=cfg.cv)
                 stat[nm][0] += 1
-                if any(out.glob("*_auto.nlgx")):          # 08.11: метка готовности — для `--resume` после отключения питания
+                _oom = any(k in _buf.getvalue() for k in ("MemoryError", "Unable to allocate", "out of memory"))      # 28.12: проход отпал от нехватки памяти — лист не готов, его повторит `--resume`
+                if any(out.glob("*_auto.nlgx")) and not _oom:          # 08.11: метка готовности — для `--resume` после отключения питания
                     (out / "_replay_ok.txt").write_text(SPEC[nm], encoding="utf-8")
             except Exception as e:
                 stat[nm][1] += 1; print(f"  {n.stem[:44]} {nm} ПАДЕНИЕ {type(e).__name__}: {e}")
             _w = [q.strip() for q in _buf.getvalue().splitlines() if "⚠" in q]
             if _w:                                        # раньше они терялись вместе с выводом: проход мог отпасть молча
                 print(f"  {n.stem[:44]} {nm} предупреждения: " + " | ".join(_w)[:400])
+        c = prod = alt0 = traces = alt = None; _k += 1; _pk = max(_pk, _mem()); _hold = _mem(True)      # 28.12: кэш видеокарты входит в выделенную память процесса — отдаём после листа
+        if _k % 25 == 0:
+            print(f"  {_k} листов; память: пик {_pk:.1f}, после листа {_hold:.1f} ГБ")
     for nm, (ok, bad) in stat.items():
-        print(f"★ ПОВТОР {nm}: выдано {ok}, пропущено/упало {bad} из {len(sheets)}" + (f" (готовых с прошлого раза {resumed})" if resumed else ""))
+        print(f"★ ПОВТОР {nm}: память пик {_pk:.1f}, после листа {_hold:.1f} ГБ; выдано {ok}, пропущено/упало {bad} из {len(sheets)}" + (f" (готовых с прошлого раза {resumed})" if resumed else ""))
     # ⛔ 27.09 (разбор): маркер ПОЛНОГО повтора — драйверы и `_replay_sweep --skip-replay` верят ему, а не наличию каталога
     import json as _json
     _mk = Path(a.out) / "_replay_done.json"
