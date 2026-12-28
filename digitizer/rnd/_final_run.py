@@ -16,6 +16,22 @@ def sheet_dir(n):
     return f"{n.stem[:40]}_{hashlib.md5(n.stem.encode('utf-8')).hexdigest()[:8]}"
 
 
+def _mem(clean=False):
+    """выделенная память процесса, ГБ; clean — сперва отдать мусор и кэш видеокарты (WDDM: её память входит в выделенную процессом)"""
+    if clean:
+        import gc
+        gc.collect(); T = sys.modules.get("torch")
+        if T is not None and T.cuda.is_available():
+            T.cuda.empty_cache()
+    import ctypes
+    from ctypes import wintypes
+    class C(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("pf", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("pws", "ws", "a", "b", "c", "d", "e", "peak", "priv")]
+    c = C(); c.cb = ctypes.sizeof(c); k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = wintypes.HANDLE
+    f = ctypes.windll.psapi.GetProcessMemoryInfo; f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]; f(k.GetCurrentProcess(), ctypes.byref(c), c.cb)
+    return c.priv / 2 ** 30
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     ap = argparse.ArgumentParser()
@@ -26,6 +42,7 @@ def main():
     ap.add_argument("--max-hours", type=float, default=5.5)
     ap.add_argument("--no-las", action="store_true")
     ap.add_argument("--knob", action="append", default=[], help="§6.407: ручка cfg.cv `имя=значение` (стенд A/B путём отгрузки)")
+    ap.add_argument("--max-gb", type=float, default=0.0, help="28.12: после листа выделено больше — выйти (драйвер запустит следующий проход)")
     a = ap.parse_args()
     from dataset_build import find_image
     from auto.config import Config
@@ -75,7 +92,9 @@ def main():
         w = [q.strip() for q in buf.getvalue().splitlines() if "⚠" in q]      # §6.411: предупреждения прохода — в журнал, а не в никуда
         st += (" | " + " | ".join(w)[:400]) if w else ""
         with open(log, "a", encoding="utf-8") as fh:
-            fh.write(f"{n.name}\t{time.time() - t:.0f}\t{st}\t{len(list(d.glob('*')))}\n")
+            fh.write(f"{n.name}\t{time.time() - t:.0f}\t{st}\t{len(list(d.glob('*')))}\t{_mem():.1f}→{(gb := _mem(True)):.1f} ГБ\n")
+        if a.max_gb and gb > a.max_gb:
+            print(f"★ память {gb:.1f} ГБ > {a.max_gb:g} — стоп на {i + 1}/{len(src)}"); break
         if (done + fail) % 20 == 0:
             print(f"  {i + 1}/{len(src)}: сделано {done}, падений {fail}, без скана {noimg}, было {skip}, {time.time() - t0:.0f} с")
     print(f"★ шард {a.shard}: сделано {done}, падений {fail}, без скана {noimg}, было {skip} из {len(src)}")

@@ -185,6 +185,22 @@ def joint_sets(slots, sets, fin, P, mu):
     return best[1]
 
 
+def clean_pick(slots, fin, P, S, cl, dp, mg):
+    """§6.415: из почти равных по P — самая чистая линия. slots — слоты по порядку, fin — {слот: кандидат | None}, P и S — {(слот, кандидат): P,
+    P5 = P(верна и лишнего ≤ 5%)}, cl — кластеры дублей. Слот берёт кандидата с наибольшей P5 среди тех, чья P ниже его нынешней не больше чем на dp
+    и чью трассу не держит другой слот, если P5 выше на mg. → {слот: новый кандидат}"""
+    out = {}; now = dict(fin)
+    for si in slots:
+        c = now.get(si)
+        if c is None or (si, c) not in P:
+            continue
+        busy = {cl[k] for s, k in now.items() if s != si and k is not None} | {cl[c]}
+        b = max((k for s, k in P if s == si and (k == c or (cl[k] not in busy and P[s, k] >= P[si, c] - dp))), key=lambda k: S[si, k] - (mg if k != c else 0.0))
+        if b != c:
+            out[si] = now[si] = b
+    return out
+
+
 def path_cands(CS, joint):
     """путь совместного ведения i → кандидат: свой или прежний, с которым он совпал при сборе (концы ±5 строк, квантили x ±2 px)"""
     out = []
@@ -236,6 +252,18 @@ def _load(path):
     return _CACHE[key]
 
 
+def _clean_of(spec, path):
+    """§6.415: «δP,запас» → (δP, запас, модели P5) — веса рядом с моделью выбора: `line_choice_X.pkl` → `line_clean_X.pkl`; "" или нет файла — None"""
+    if not spec:
+        return None
+    p = str(Path(path).with_name(Path(path).name.replace("line_choice_", "line_clean_")))
+    if not Path(p).is_file():
+        _announce(f"⚠ выбор самой чистой линии (§6.415) НЕ включён: нет {p}")
+        return None
+    dp, mg = (float(v) for v in str(spec).replace(":", ",").split(","))
+    return dp, mg, _load(p)["ms"]
+
+
 def _dups(CS):
     """дубли попарно: те же концы (±5 строк) и квантили x (±2 px) → (число дублей, есть ли дубль из другого источника)"""
     out = []
@@ -260,7 +288,7 @@ def _clusters(CS):
     return lab
 
 
-def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None, jset=None):
+def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None, jset=None, clean=None):
     """§6.283: два яруса + назначение 1:1 по листу (как `digitizer/rnd/_line_choice_assign.py --feat stack --extra`).
     → {имя слота: индекс кандидата или None (слот опустел: его трассу забрал другой слот)}."""
     from scipy.optimize import linear_sum_assignment
@@ -396,6 +424,20 @@ def _choose_stack(ck, sheet, slots, CS, used, root_of, scales=None, nodup=None, 
                     out.pop(slots[si][0], None)
                 else:
                     out[slots[si][0]] = (k, PD[si, k])
+    if clean is not None:                                 # §6.415: (δP, запас, модели P5) — из почти равных самая чистая
+        dp, mg, ms = clean; PD = {(r[0], r[1]): float(p) for r, p in zip(ROWS, P)}; Xc = np.column_stack([X, P]).astype(np.float32); fin = {}
+        if ms[0].n_features_in_ != Xc.shape[1]:
+            _announce(f"⚠ модель чистоты (§6.415) учена на {ms[0].n_features_in_} признаках, а у модели выбора их {Xc.shape[1]} — правило пропущено")
+            S = []
+        S5 = dict(zip(PD, np.mean([m.predict_proba(Xc)[:, 1] for m in ms], axis=0).tolist())) if S else {}
+        for si in S:
+            h = [i for i in by[si] if ROWS[i][3]]; n_ = slots[si][0]
+            fin[si] = out[n_][0] if n_ in out else ROWS[max(h, key=lambda i: P[i])][1] if h else None
+        for si, k in clean_pick(S, fin, PD, S5, cl, dp, mg).items():
+            if cl[k] == curc[si]:
+                out.pop(slots[si][0], None)
+            else:
+                out[slots[si][0]] = (k, PD[si, k])
     if nodup is not None:
         _nodup(slots, by, ROWS, P, cl, out, *nodup, sheet=sheet)
     return out
@@ -556,7 +598,7 @@ def _nodup(slots, by, ROWS, P, cl, out, theta, tau2, dense, written, rule="p", i
 
 
 def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, seg=None, segfam=None, nodup=0.0, nodup_tau=0.05, nodup_rule="p", info=None,
-           nodup_arb=None, joint=None, joint_set=0.0, track_of=None):
+           nodup_arb=None, joint=None, joint_set=0.0, track_of=None, clean=""):
     """slots — [(имя, top_y, n_rows, (xl, xr))] в порядке рамки (только слоты с цепочкой шкал);
     cands — [dict(src, tr — исходная трасса, dense, style, rough)];
     written — [(имя, плотная записанная трасса)] в порядке рамки (что стоит в слотах сейчас).
@@ -620,7 +662,7 @@ def choose(sheet, slots, cands, written, path, root_of, scales=None, look=None, 
                 if k_ is not None:
                     sets.setdefault(j_["track"], {}).setdefault(int(j_.get("set", 0)), []).append(k_)
             jset = (float(joint_set), track_of, sets)
-        out = _choose_stack(ck, sheet, slots, CS, used, root_of, scales=scales, jset=jset,
+        out = _choose_stack(ck, sheet, slots, CS, used, root_of, scales=scales, jset=jset, clean=_clean_of(clean, path),
                             nodup=(nodup, nodup_tau, [c["dense"] for c in cands], dict(written), nodup_rule, info, nodup_arb) if nodup > 0 else None)
         return out
     model, fams, tau, dlt = ck["model"], dict(ck["fams"]), ck["tau"], ck["delta"]

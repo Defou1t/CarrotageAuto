@@ -378,7 +378,7 @@ def _name_style_pass(spec, model, frame, mapping, get_gray, get_rgb, sheet_name,
 
 
 def _line_choice_pass(spec, model, mapping, traces, get_gray, get_rgb, sheet_name, out, stem, seg_spec="", frame=None, frame_nlgx=None,
-                      segfam_spec="", nodup=0.0, nodup_tau=0.05, nodup_rule="p", nodup_arb="", nodup_arb_m=-1.0, joint_set=0.0):
+                      segfam_spec="", nodup=0.0, nodup_tau=0.05, nodup_rule="p", nodup_arb="", nodup_arb_m=-1.0, joint_set=0.0, clean=""):
     """§6.280: модель выбора трассы для слота (auto/line_choice.py) — замена трассы слота на свободного кандидата ведения
     (меняется `mapping` на месте). Замены — в `<stem>_linechoice.json`."""
     from . import line_choice as LC, name_style as NS, level_ink as LI
@@ -464,7 +464,7 @@ def _line_choice_pass(spec, model, mapping, traces, get_gray, get_rgb, sheet_nam
         if getattr(L, "joint", None) is not None and len(tr):
             _d = LC.dense_tr(tr); _y = np.array(sorted(_d)); joint_.append((_y, np.array([_d[int(y)] for y in _y]), dict(L.joint, track=L.track_index)))
     rep_ = LC.choose(sheet_name, slots, cands, written, path, meta_mod.mnem_root, scales=scales, look=(gray, paper), seg=seg,
-                     segfam=segfam, nodup=nodup, nodup_tau=nodup_tau, nodup_rule=nodup_rule, info=info_, nodup_arb=arb_, joint=joint_, joint_set=joint_set,
+                     segfam=segfam, nodup=nodup, nodup_tau=nodup_tau, nodup_rule=nodup_rule, info=info_, nodup_arb=arb_, joint=joint_, joint_set=joint_set, clean=clean,
                      track_of=_slot_tracks(slots, frame) if joint_set > 0 and frame is not None else None)
     for name, (k, p) in rep_.items():
         if k is None:                                   # §6.283: трассу слота забрал другой слот, своей нет — слот пуст
@@ -1057,10 +1057,12 @@ def emit_into_frame(traces, frame_nlgx, frame, out, stem, mnemonics_path,
     _lcp = getattr(_cvp0, "line_choice", "") or ""
     _lcpairs = []
     _jsp = getattr(_cvp0, "joint_trace", "") or ""
+    _lcc = getattr(_cvp0, "lc_clean", "") or ""           # §6.415
     if _lcp and _jsp:                                    # §6.411: пути совместного ведения — кандидатами
         _t0 = traces; traces = _joint_pass(_jsp, getattr(_cvp0, "joint_seg", "") or "", model, traces, _get_rgb, frame, frame_nlgx)
         if traces is _t0:                                # новых путей нет (сбой, нет туши) — модель, которая их не ждёт
-            _lcp = getattr(_cvp0, "line_choice_nojoint", "") or _lcp
+            _njp = getattr(_cvp0, "line_choice_nojoint", "") or ""
+            _lcp, _lcc = (_njp, "") if _njp else (_lcp, _lcc)      # модель чистоты учена вместе с выбором, который ждёт пути
     if _lcp:
         _lcpairs = _line_choice_pass(_lcp, model, mapping, traces, _get_gray, _get_rgb, Path(frame_nlgx).name, out, stem,
                           seg_spec=getattr(_cvp0, "line_choice_seg", "") or "", frame=frame, frame_nlgx=frame_nlgx,
@@ -1068,7 +1070,7 @@ def emit_into_frame(traces, frame_nlgx, frame, out, stem, mnemonics_path,
                           nodup=float(getattr(_cvp0, "lc_nodup", 0.0) or 0.0), nodup_tau=float(getattr(_cvp0, "lc_nodup_tau", 0.05)),
                           nodup_rule=getattr(_cvp0, "lc_nodup_rule", "p") or "p",
                           nodup_arb=getattr(_cvp0, "lc_nodup_arb", "") or "", nodup_arb_m=float(getattr(_cvp0, "lc_nodup_arb_m", -1.0)),
-                          joint_set=float(getattr(_cvp0, "lc_joint_set", 0.0) or 0.0)) or []
+                          joint_set=float(getattr(_cvp0, "lc_joint_set", 0.0) or 0.0), clean=_lcc) or []
     # §6.361: пары слотов, раздвинутые выбором без дублей, — какому слоту какая из двух трасс, решает модель имён по стилю
     #   (меняет местами, если P(порядок верен) < cv.lc_nodup_names; 0 — выкл.)
     _lnn = float(getattr(_cvp0, "lc_nodup_names", 0.0) or 0.0)
