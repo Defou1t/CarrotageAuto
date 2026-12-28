@@ -4,10 +4,9 @@ r"""piece.py — §6.419: КУСКИ. Линия слота берёт верн�
 и прежние кандидаты), просто линия на развилке выбрала другой. Окно — участок, где линия слота w и кандидат t расходятся (> NEAR px), а до и после
 идут вместе (у концов линии хватает одной стороны). О каждом ходе известно: тушь сети под ним, шаги, стыки, продолжение по прямой, занят ли он
 другой линией листа, кто из решений и прежних кандидатов идёт им же, и ГЛАВНОЕ — насколько куски туши под ним похожи (отпечаток сети совместного
-ведения) на остальную линию вне окна. Бустинг P(ход t верен); берутся окна с P > τ без перекрытий, по убыванию P. После проходов — закон T1 ≤ T2 (`law`).
+ведения) на остальную линию вне окна. Бустинг прогнозирует выигрыш окна — долю строк, которые ход t избавит от лишнего; берётся расписание окон без перекрытий с наибольшей суммой (`take`). После проходов — закон T1 ≤ T2 (`law`).
 Стенд и обучение — `digitizer/rnd/_piece.py` (окна и признаки берёт отсюда).
 """
-import functools
 import json
 import pickle
 from pathlib import Path
@@ -206,31 +205,13 @@ def take(wins, P, tau, jump=JUMP, price=0.):
     return t[::-1]
 
 
-def swaps(WS, lines, tol=15, part=.8):
-    """обмены: окно i линии k, где ход t — это линия m, и окно j линии m на тех же строках (± tol), где её ход t — это линия k → [((k, i), (m, j))]"""
-    out, o_ = [], FEATS.index("t_occ"); q = {k: [i for i, w in enumerate(ws) if w[3][o_] >= part] for k, ws in WS.items()}; ks = [k for k in WS if q[k]]
-    R = {k: np.array([[WS[k][i][0] + lines[k][1], WS[k][i][1] + lines[k][1]] for i in q[k]]) for k in ks}
-    @functools.cache
-    def on(k, i, m):                                                      # ход окна i линии k идёт по линии m
-        a, b, T, _, _ = WS[k][i]; M, y = lines[m]; r = np.arange(a, b + 1) + lines[k][1] - y; g = (r >= 0) & (r < len(M)) & ~np.isnan(T); v = M[r[g]] - T[g]
-        return g.any() and np.nansum(np.abs(np.nan_to_num(v, nan=1e9)) <= NEAR) >= part * g.sum()
-    for n, k in enumerate(ks):
-        for m in ks[n + 1:]:
-            d = np.abs(R[k][:, None] - R[m][None]).max(2); used = set()
-            for x, y in sorted(zip(*np.nonzero(d <= tol)), key=lambda z: d[z]):
-                if ("k", x) in used or ("m", y) in used or not on(k, q[k][x], m) or not on(m, q[m][y], k):
-                    continue
-                used |= {("k", x), ("m", y)}; out.append(((k, q[k][x]), (m, q[m][y])))
-    return out
-
-
 def look_of(LK, W):
     """вид дорожки, чья середина ближе к линии"""
     x = float(np.nanmedian(W))
     return min(LK, key=lambda q: abs((q["band"][0] + q["band"][1]) / 2 - x))
 
 
-def sheet(lines, cands, LK, clf, tau, jump=JUMP, price=0., pair=True):
+def sheet(lines, cands, LK, clf, tau, jump=JUMP, price=0.):
     """lines — {имя: (массив x, y0)}; cands — [(строки, x, номер решения или −1, уверенность)] листа; LK — виды дорожек; clf — модель
     → ({имя: новый массив}, журнал). Линии листа берутся как были: замены одной не меняют признаков другой."""
     out, log = {}, []
@@ -240,13 +221,9 @@ def sheet(lines, cands, LK, clf, tau, jump=JUMP, price=0., pair=True):
     WS = {k: line_windows(LN[k], cands, [l for q, l in LN.items() if q != k]) for k in lines}
     if not any(WS.values()):
         return out, log
-    PA = clf.predict(np.stack([w[3] for ws in WS.values() for w in ws])); PS, at = {}, 0
-    for k, ws in WS.items():
-        PS[k] = PA[at:at + len(ws)].astype(float); at += len(ws)
-    for (k, i), (m, j) in (swaps(WS, lines) if pair else []):             # обмен двух линий — одно решение: оба хода верны или оба нет
-        PS[k][i] = PS[m][j] = (PS[k][i] + PS[m][j]) / 2
+    PA = clf.predict(np.stack([w[3] for ws in WS.values() for w in ws])); at = 0
     for k, (W, y0) in lines.items():
-        ws, P = WS[k], PS[k]; t = take(ws, P, tau, jump, price)
+        ws = WS[k]; P = PA[at:at + len(ws)]; at += len(ws); t = take(ws, P, tau, jump, price)
         if not t:
             continue
         N = W.copy()

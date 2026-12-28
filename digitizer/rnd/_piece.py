@@ -255,7 +255,7 @@ def merged(O):
 
 def sim1(job):
     """лист: линии выдачи после 0, 1, …, p проходов — против эталона"""
-    f, models, tau, passes, hA, jump, vote, price, pair = job
+    f, models, tau, passes, hA, jump, vote, price = job
     r = zget(f)
     if not r["LK"]: return None
     nm = r["sheet"]; clf = PC.load(model_of(models, nm, hA)); O, TG = lines_of(r["O"]), truth(r["G"]); out = []
@@ -268,7 +268,7 @@ def sim1(job):
     mg = []
     for p in range(passes + 1):
         if p:
-            N, log = PC.sheet(O, r["C"], r["LK"], clf, tau, jump, price, pair); O = {k: (N.get(k, W), y0) for k, (W, y0) in O.items()}
+            N, log = PC.sheet(O, r["C"], r["LK"], clf, tau, jump, price); O = {k: (N.get(k, W), y0) for k, (W, y0) in O.items()}
         out.append([(k, *judge(W, y0, TG, k)) for k, (W, y0) in O.items()]); mg.append(merged(O))
         if p and not N: out += [out[-1]] * (passes - p); mg += [mg[-1]] * (passes - p); break
     N, log = PC.law(O, r["LK"]); O = {k: (N.get(k, W), y0) for k, (W, y0) in O.items()}; out.append([(k, *judge(W, y0, TG, k)) for k, (W, y0) in O.items()] if N else out[-1]); mg.append(merged(O))      # закон T1 ≤ T2
@@ -284,7 +284,7 @@ def sim(a):
         S = src(); ls = lambda q: {sheet_dir(S[l.strip()]) for l in Path(q).read_text(encoding="utf-8").splitlines() if l.strip() in S}; sk, on = ls(a.skip) if a.skip else set(), ls(a.only) if a.only else None; fs = [f for f in fs if Path(f).stem not in sk and (on is None or Path(f).stem in on)]
     for tau in a.tau:
         t0 = time.time()
-        with Pool(a.procs) as p: Z = [z for z in p.imap_unordered(sim1, [(f, a.models, tau, a.passes, hA, a.jump, a.vote, a.price, not a.nopair) for f in fs], chunksize=2) if z]
+        with Pool(a.procs) as p: Z = [z for z in p.imap_unordered(sim1, [(f, a.models, tau, a.passes, hA, a.jump, a.vote, a.price) for f in fs], chunksize=2) if z]
         if a.dump: pickle.dump(Z, open(f"{a.dump}_{tau}.pkl", "wb"), protocol=4)
         for grp in ("поле+вне", "сорт A"):
             z = [q for q in Z if (q[0] in hA) == (grp == "сорт A")]; print(f"τ {tau} {grp}: листов {len(z)}, слотов эталона {sum(len(q[2]) for q in z)}, {time.time() - t0:.0f} с"); b0 = None
@@ -299,5 +299,5 @@ def sim(a):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--price", type=float, default=0.); ap.add_argument("--nopair", action="store_true"); ap.add_argument("--sub", type=float, default=1., help="учить на доле 1/N окон"); ap.add_argument("--tag", default=""); ap.add_argument("cmd", choices=["pack", "follow", "extract", "stand", "fit", "sim"]); ap.add_argument("--mode", default="NSE30"); ap.add_argument("--name", default="rn34x"); ap.add_argument("--out", default="F:/nds/output/taskS/piece/a.pkl"); ap.add_argument("--cache", default=CACHE); ap.add_argument("--procs", type=int, default=4); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--tau", type=float, nargs="+", default=[.5, .6, .7, .8, .9]); ap.add_argument("--wpow", type=float, default=0., help="вес окна — длина в этой степени"); ap.add_argument("--train", nargs="+", default=[]); ap.add_argument("--models", default="F:/nds/output/taskS/piece/oof"); ap.add_argument("--jump", type=float, default=80.); ap.add_argument("--after", default="", help="каталог моделей: окна — по линиям после прохода ими"); ap.add_argument("--vote", action="store_true"); ap.add_argument("--only", default="", help="список листов"); ap.add_argument("--lab", default=""); ap.add_argument("--lr", type=float, default=.06); ap.add_argument("--leaves", type=int, default=31); ap.add_argument("--iters", type=int, default=300); ap.add_argument("--passes", type=int, default=2); ap.add_argument("--skip", default=""); ap.add_argument("--dump", default=""); ap.add_argument("--imp", action="store_true"); ap.add_argument("--quiet", action="store_true"); ap.add_argument("--fresh", type=float, default=8, help="минут после готовности листа"); ap.add_argument("--hours", type=float, default=3); ap.add_argument("--stop", default="F:/nds/output/taskS/piece/STOP"); ap.add_argument("--drop", default="", help="выражение: эти признаки погасить"); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument("--price", type=float, default=0.); ap.add_argument("--sub", type=float, default=1., help="учить на доле 1/N окон"); ap.add_argument("--tag", default=""); ap.add_argument("cmd", choices=["pack", "follow", "extract", "stand", "fit", "sim"]); ap.add_argument("--mode", default="NSE30"); ap.add_argument("--name", default="rn34x"); ap.add_argument("--out", default="F:/nds/output/taskS/piece/a.pkl"); ap.add_argument("--cache", default=CACHE); ap.add_argument("--procs", type=int, default=4); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--tau", type=float, nargs="+", default=[.5, .6, .7, .8, .9]); ap.add_argument("--wpow", type=float, default=0., help="вес окна — длина в этой степени"); ap.add_argument("--train", nargs="+", default=[]); ap.add_argument("--models", default="F:/nds/output/taskS/piece/oof"); ap.add_argument("--jump", type=float, default=80.); ap.add_argument("--after", default="", help="каталог моделей: окна — по линиям после прохода ими"); ap.add_argument("--vote", action="store_true"); ap.add_argument("--only", default="", help="список листов"); ap.add_argument("--lab", default=""); ap.add_argument("--lr", type=float, default=.06); ap.add_argument("--leaves", type=int, default=31); ap.add_argument("--iters", type=int, default=300); ap.add_argument("--passes", type=int, default=2); ap.add_argument("--skip", default=""); ap.add_argument("--dump", default=""); ap.add_argument("--imp", action="store_true"); ap.add_argument("--quiet", action="store_true"); ap.add_argument("--fresh", type=float, default=8, help="минут после готовности листа"); ap.add_argument("--hours", type=float, default=3); ap.add_argument("--stop", default="F:/nds/output/taskS/piece/STOP"); ap.add_argument("--drop", default="", help="выражение: эти признаки погасить"); a = ap.parse_args()
     {"pack": pack_, "follow": follow_, "extract": extract_, "stand": stand, "fit": fit, "sim": sim}[a.cmd](a)
