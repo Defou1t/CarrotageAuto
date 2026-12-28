@@ -36,12 +36,12 @@ ed("auto/emit.py", [
     # §6.419: куски — линия берёт верный ход другого найденного пути там, где ушла на чужую (`auto/piece.py`); последней правкой трассы, до записи
     _pcp = getattr(_cvp0, "piece", "") or ""
     if _pcp:
-        _piece_pass(_pcp, float(getattr(_cvp0, "piece_tau", 0.6)), float(getattr(_cvp0, "piece_jump", 30.0)), int(getattr(_cvp0, "piece_passes", 2)), model, mapping, traces,
-                    Path(frame_nlgx).name, out, stem)
+        _piece_pass(_pcp, float(getattr(_cvp0, "piece_tau", 0.1)), float(getattr(_cvp0, "piece_jump", 30.0)), float(getattr(_cvp0, "piece_price", 200.0)),
+                    int(getattr(_cvp0, "piece_passes", 2)), model, mapping, traces, Path(frame_nlgx).name, out, stem)
     written, wrote_ifd = [], set()
 '''),
     ('''def _slot_tracks(slots, frame):
-''', '''def _piece_pass(spec, tau, jump, passes, model, mapping, traces, sheet_name, out, stem):
+''', '''def _piece_pass(spec, tau, jump, price, passes, model, mapping, traces, sheet_name, out, stem):
     """§6.419: выбор по кускам (auto/piece.py). Вид дорожек — `traces.looks` (совместное ведение); нет его или модели — линии как есть.
     Журнал замен — в `<stem>_piece.json`."""
     from . import line_choice as LC, piece as PC
@@ -66,7 +66,7 @@ ed("auto/emit.py", [
     try:
         clf, log, was = PC.load(path), [], dict(lines)
         for k in range(passes):
-            new, lg = PC.sheet(lines, J + old, LK, clf, tau, jump)
+            new, lg = PC.sheet(lines, J + old, LK, clf, tau, jump, price)
             if not new:
                 break
             lines = {n: (new.get(n, W), y0) for n, (W, y0) in lines.items()}; log += [dict(q, step=k) for q in lg]
@@ -90,15 +90,17 @@ ed("auto/config.py", [('''    lc_clean: str = ""
     #   берётся их ход; число — наибольшая доля строк линии, которую можно заменить (1 — без предела; 0 — выкл.). Повтор гасит сам (`lcvote=` — только явно).
     lc_vote: float = 0.0
     # §6.419: КУСКИ (`auto/piece.py`) — линия берёт верный ход другого найденного пути там, где ушла на чужую. Модель: файл в auto/models, путь или "oof:<каталог>";
-    #   "" — выкл.; порог P, предел нового прыжка (px), проходов. ⚠ ДО A/B — "". Повтор гасит сам (`piece=`, `piecelook=` — только явно).
+    #   "" — выкл. Модель прогнозирует выигрыш окна (доля строк, избавленных от лишнего); берутся окна с прогнозом > piece_tau, новый шаг > piece_jump px
+    #   стоит piece_price строк; проходов piece_passes. ⚠ ДО A/B — "". Повтор гасит сам (`piece=` — только явно).
     piece: str = ""
-    piece_tau: float = 0.6
+    piece_tau: float = 0.1
     piece_jump: float = 30.0
+    piece_price: float = 200.0
     piece_passes: int = 2
 ''')])
 ed("digitizer/rnd/_trace_cache.py", [
     ('''"lcclean": ("lc_clean", str),''', '''"lcclean": ("lc_clean", str), "lcvote": ("lc_vote", float),
-               "piece": ("piece", str), "piecetau": ("piece_tau", float), "piecejump": ("piece_jump", float), "piecepass": ("piece_passes", int),   # §6.419: выбор по кускам; "oof:<каталог>"
+               "piece": ("piece", str), "piecetau": ("piece_tau", float), "piecejump": ("piece_jump", float), "pieceprice": ("piece_price", float), "piecepass": ("piece_passes", int),   # §6.419: выбор по кускам; "oof:<каталог>"
                "linesfrom": ("lines_from", str),        # §6.419: хвост повтора — линии готового режима (каталоги через «+», первый, где лист есть) вместо имён, выбора, объездов'''),
     ('''            cfg.cv.lc_clean = ""                  # §6.415 — только явно `lcclean=`
 ''', '''            cfg.cv.lc_clean = ""                  # §6.415 — только явно `lcclean=`
