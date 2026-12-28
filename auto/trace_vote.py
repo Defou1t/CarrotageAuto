@@ -43,3 +43,24 @@ def vote(tr, joint, share=1.0):
                 m[u:v] = False; out[u:v] = b[u:v]
     f = float(m.mean())
     return (tr, 0.0) if not m.any() or f > share else (dict(zip(ys.tolist(), out.tolist())), f)
+
+
+def sheet(mapping, extra, curves, root, share=1.0):
+    """проход по листу: mapping {имя: (Line, {строка: x})} меняется на месте; extra — `traces.extra` (пути решений — у кого Line.joint);
+    curves — кривые рамки (линия берётся как запишется: строки слота, целые x, разрывы ≤ 200 — по хорде). → [{"curve", "share"}]"""
+    from .line_choice import dense_tr
+    J, log = [], []
+    for L, tr in extra or []:
+        c = getattr(L, "joint", None)
+        if c is not None and len(tr):
+            d = dense_tr(tr); y = np.array(sorted(d)); J.append((y, np.array([d[int(v)] for v in y]), c))
+    for c in curves if J else []:
+        name = c["name"]
+        if name not in mapping or root(name) == "DA":
+            continue
+        L, tr = mapping[name]; t = c["top_y"]
+        w = dense_tr({t + i: int(round(tr[t + i])) for i in range(c["n_rows"]) if (t + i) in tr})
+        v, f = vote(w, J, share)
+        if f > 0:
+            mapping[name] = (L, {**tr, **{y: x for y, x in v.items() if x != w[y]}}); log.append({"curve": name, "share": round(f, 4)})
+    return log
