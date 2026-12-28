@@ -2,12 +2,12 @@ r"""trace_vote.py — ГОЛОСОВАНИЕ РЕШЕНИЙ СОВМЕСТНОГ
 
 `joint_trace` даёт дорожке три решения, и ошибаются они в разных местах. Линия слота выбрана (`line_choice`); в каждом решении находится самый
 похожий на неё путь (≤ NEAR px хотя бы на половине её строк). Где два решения согласны между собой (≤ TOL px), линия расходится с обоими, а третье
-её не поддерживает, — берётся ход двух. Кривая от этого не прыгает: пути расходятся и сходятся там же, где сходятся сами линии.
+её не поддерживает, — берётся ход двух. Участки короче MINR строк не трогаем: они прибавляют прыжки, а чистых линий — нет.
 Ничего не учит и ничего не грузит; линия без двух похожих путей остаётся как была.
 """
 import numpy as np
 
-TOL, NEAR = 5.0, 3.0
+TOL, NEAR, MINR = 5.0, 3.0, 20
 
 
 def vote(tr, joint, share=1.0):
@@ -35,5 +35,11 @@ def vote(tr, joint, share=1.0):
                     if k not in (i, j):
                         z &= ~held[k]
                 out[z] = (P[i][z] + P[j][z]) / 2; m |= z
+    e = np.flatnonzero(np.diff(np.pad(m.astype(np.int8), 1))); cut = np.flatnonzero(np.diff(ys) > 1) + 1                 # участки подряд идущих строк
+    for a, z in zip(e[::2], e[1::2]):
+        q = [a, *cut[(cut > a) & (cut < z)].tolist(), z]
+        for u, v in zip(q, q[1:]):
+            if v - u < MINR:
+                m[u:v] = False; out[u:v] = b[u:v]
     f = float(m.mean())
     return (tr, 0.0) if not m.any() or f > share else (dict(zip(ys.tolist(), out.tolist())), f)
