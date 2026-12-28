@@ -72,6 +72,18 @@ $jobs = @(
   @{ task='nds_final11';      log='F:\nds\output\taskS\_final11.log';      done='=== FINAL11 DONE ===' },
   @{ task='nds_final11h';     log='F:/nds/output/taskS/_final11h.log';     done='=== FINAL11H DONE ===' },
   @{ task='nds_noduph';       log='F:/nds/output/taskS/_noduph.log';       done='=== NODUPH DONE ===' }
+  @{ task='nds_span_ab';      log='F:/nds/output/taskS/_span_ab.log';      done='=== SPAN AB DONE ===' }
+  @{ task='nds_final_span';   log='F:/nds/output/taskS/_final_span.log';   done='=== FINAL SPAN DONE ===' }
+  @{ task='nds_slottrack_ab'; log='F:/nds/output/taskS/_slottrack_ab.log'; done='=== SLOTTRACK AB DONE ===' },
+  # 27.12: §6.411 — карты туши на всех листах
+  @{ task='nds_rgmaps';      log='F:\nds\output\taskS\_rgmaps.log';      done='=== RGMAPS DONE ===' },
+  @{ task='nds_rgchain';     log='F:\nds\output\taskS\_rgchain.log';     done='=== RGCHAIN DONE ===' },
+  @{ task='nds_rgm';         log='F:\nds\output\taskS\_rgm.log';         done='=== RGM DONE ===' },
+  @{ task='nds_rgp';         log='F:\nds\output\taskS\_rgp.log';         done='=== RGP DONE ===' },
+  @{ task='nds_rgrev';       log='F:\nds\output\taskS\_rgrev.log';       done='=== RGREV DONE ===' },
+  @{ task='nds_rgx';         log='F:\nds\output\taskS\_rgx.log';         done='=== RGX DONE ===' },
+  @{ task='nds_rgy';         log='F:\nds\output\taskS\_rgy.log';         done='=== RGY DONE ===' },
+  @{ task='nds_rgab';        log='F:\nds\output\taskS\_rgab.log';        done='=== RGAB DONE ===' }
 )
 foreach ($j in $jobs) {
   $t = Get-ScheduledTask -TaskName $j.task -ErrorAction SilentlyContinue
