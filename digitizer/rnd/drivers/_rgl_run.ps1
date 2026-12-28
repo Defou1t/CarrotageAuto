@@ -15,9 +15,10 @@ if (Has $log '=== RGL DONE ===') { exit 0 }
 Say 'старт'
 while (-not (Test-Path "$rg/GO_LVL.txt")) { Start-Sleep -Seconds 15 }
 $bf = "$ts/level_bench_nse30.pkl"; $bo = "$ts/level_bench_nse30_out.pkl"; $sf = "$ts/level_ink_nse30"; $so = "$ts/level_ink_nse30_out"; $dir = "$ts/rp_lvl/NSE30"
-Pair 'build_f' @('_level_bench.py','build','--dir',$dir,'--cache',$bf) 'build_o' @('_level_bench.py','build','--sheets','outside_sheets.txt','--dir',$dir,'--cache',$bo)
-Pair 'scan_f' @('_level_ink.py','scan','--cache',$bf,'--dir',$dir,'--out',$sf,'--workers','3') 'scan_o' @('_level_ink.py','scan','--cache',$bo,'--dir',$dir,'--out',$so,'--workers','3')
-Step 'channel' @('_cut_channel.py','--scans',$sf,$so,'--model',"$ts/cut_cnn_w2",'--inn','96','--outw','64','--out',"$ts/cut_channel_nse30.pkl")
+Pair 'build_f' @('_level_bench_build.py','--dir',$dir,'--cache',$bf,'--procs','4') 'build_o' @('_level_bench_build.py','--sheets','outside_sheets.txt','--dir',$dir,'--cache',$bo,'--procs','4')
+Pair 'scan_f' @('_level_ink.py','scan','--cache',$bf,'--dir',$dir,'--out',$sf,'--workers','4') 'scan_o' @('_level_ink.py','scan','--cache',$bo,'--dir',$dir,'--out',$so,'--workers','4')
+Pair 'channel_f' @('_cut_channel.py','--scans',$sf,'--model',"$ts/cut_cnn_w2",'--inn','96','--outw','64','--out',"$ts/cut_channel_nse30_f.pkl") 'channel_o' @('_cut_channel.py','--scans',$so,'--model',"$ts/cut_cnn_w2",'--inn','96','--outw','64','--out',"$ts/cut_channel_nse30_o.pkl")
+Step 'merge' @('_merge_pkl.py',"$ts/cut_channel_nse30.pkl","$ts/cut_channel_nse30_f.pkl","$ts/cut_channel_nse30_o.pkl")
 Step 'train' @('_level_ink.py','train','--cache',$bf,'--out',$sf,'--data-extra',$so,'--cache-extra',$bo,'--eval-out','--steps','4000','--seeds','3','--cutch',"$ts/cut_channel_nse30.pkl",'--save-dir',"$ts/level_ink_v9e",'--dump',"$ts/level_ink_pred_v9e.pkl",'--model-out',"$ts/level_ink_v9e_model.pt")
 Get-Content "$rg/lvl_train.log" -Encoding UTF8 | Select-String -Pattern '★|верных уровней' | ForEach-Object { Say $_.Line }
 Say '=== RGL DONE ==='
