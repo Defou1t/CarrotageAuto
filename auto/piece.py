@@ -4,9 +4,10 @@ r"""piece.py — §6.419: КУСКИ. Линия слота берёт верн�
 и прежние кандидаты), просто линия на развилке выбрала другой. Окно — участок, где линия слота w и кандидат t расходятся (> NEAR px), а до и после
 идут вместе (у концов линии хватает одной стороны). О каждом ходе известно: тушь сети под ним, шаги, стыки, продолжение по прямой, занят ли он
 другой линией листа, кто из решений и прежних кандидатов идёт им же, и ГЛАВНОЕ — насколько куски туши под ним похожи (отпечаток сети совместного
-ведения) на остальную линию вне окна. Бустинг P(ход t верен); берутся окна с P > τ без перекрытий, по убыванию P.
+ведения) на остальную линию вне окна. Бустинг P(ход t верен); берутся окна с P > τ без перекрытий, по убыванию P. После проходов — закон T1 ≤ T2 (`law`).
 Стенд и обучение — `digitizer/rnd/_piece.py` (окна и признаки берёт отсюда).
 """
+import functools
 import json
 import pickle
 from pathlib import Path
@@ -14,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 _MODELS = Path(__file__).resolve().parent / "models"
-NEAR, K, MAXC, MINR, SEP, INK, JUMP = 3.0, 50, 60, 10, 8.0, 0.3, 80.0
+NEAR, K, MAXC, MINR, SEP, INK, JUMP, SURE = 3.0, 50, 60, 10, 8.0, 0.3, 30.0, 0.5
 SIDE = ["ink", "ink30", "inkmin", "jit", "maxj", "in", "out", "pin", "pout", "occ", "sets", "main", "csets", "cold", "low", "idm", "idq", "lc", "run", "dq", "dql", "dv", "dqo", "jr", "rr", "lev"]
 FEATS = [f"w_{f}" for f in SIDE] + [f"t_{f}" for f in SIDE] + [f"d_{f}" for f in SIDE] + ["n", "sep", "sepmax", "tail", "pos", "k", "t_new", "t_agree", "lines", "u_dw", "u_dt", "swap", "ord_in", "ord_out", "ord", "ord_near"]
 _CACHE = {}
@@ -26,9 +27,15 @@ def arr(ys, xs, y0, n):
     return a
 
 
+def name_key(n):
+    """имя слота без приставки и номера замера: «BKZ_GZ11 DA1» → GZ1, «T21 …» → T2, «SP1» → SP"""
+    w = n.split()[0].split("_")[-1]
+    return w[:-1] if len(w) > 2 and w[-1].isdigit() else w
+
+
 def looks(P, T, V, Q, y0, x0, band, k):
     """вид дорожки: карта сети туши P (uint8, строка 0 = y0, столбец 0 = x0), куски туши T, их ручные числа V и отпечатки Q; band — края дорожки; k — слотов"""
-    R = np.full(P.shape, -1, np.int32)
+    R = np.full(P.shape, -1, np.int16 if len(T) < 32000 else np.int32)
     for j, t in enumerate(T):
         for y, (a, b) in enumerate(zip(t["a"], t["b"]), t["y0"]):
             if 0 <= y < P.shape[0]:
@@ -180,16 +187,41 @@ def max_jump(W, X, a, b):
     return float(d.max()) if len(d) else 0.
 
 
-def take(wins, P, tau, jump=JUMP):
-    """окна к замене: P > tau, без нового прыжка > jump (которого не было на этом месте), без перекрытий, по убыванию P → номера окон"""
-    t = []
-    for i in sorted(range(len(wins)), key=lambda i: -P[i]):
-        if P[i] <= tau:
-            break
-        a, b, _, _, nj = wins[i]
-        if nj <= jump and all(b < wins[j][0] or a > wins[j][1] for j in t):
-            t.append(i)
-    return t
+def take(wins, P, tau, jump=JUMP, price=0.):
+    """окна к замене без перекрытий — расписание с наибольшим ожидаемым выигрышем Σ длина·P, где P — прогноз доли строк окна, которые избавятся от лишнего.
+    Берутся только P > tau; новый прыжок > jump (которого не было на этом месте) стоит price строк и допустим при P > SURE; price = 0 — не допустим → номера окон"""
+    q = sorted((i for i, w in enumerate(wins) if P[i] > tau and (w[4] <= jump or price and P[i] > SURE and (w[1] - w[0] + 1) * P[i] > price)), key=lambda i: wins[i][1])
+    if not q:
+        return q
+    a, b = (np.array([wins[i][k] for i in q]) for k in (0, 1)); v = (b - a + 1) * np.array([float(P[i]) for i in q]) - np.array([price if wins[i][4] > jump else 0. for i in q]); p = np.searchsorted(b, a, "left")      # p — сколько окон кончаются раньше, чем начинается это
+    best = np.zeros(len(q) + 1)
+    for j in range(len(q)):
+        best[j + 1] = max(best[j], v[j] + best[p[j]])
+    t, j = [], len(q)
+    while j:
+        if best[j] > best[j - 1]:
+            t.append(q[j - 1]); j = int(p[j - 1])
+        else:
+            j -= 1
+    return t[::-1]
+
+
+def swaps(WS, lines, tol=15, part=.8):
+    """обмены: окно i линии k, где ход t — это линия m, и окно j линии m на тех же строках (± tol), где её ход t — это линия k → [((k, i), (m, j))]"""
+    out, o_ = [], FEATS.index("t_occ"); q = {k: [i for i, w in enumerate(ws) if w[3][o_] >= part] for k, ws in WS.items()}; ks = [k for k in WS if q[k]]
+    R = {k: np.array([[WS[k][i][0] + lines[k][1], WS[k][i][1] + lines[k][1]] for i in q[k]]) for k in ks}
+    @functools.cache
+    def on(k, i, m):                                                      # ход окна i линии k идёт по линии m
+        a, b, T, _, _ = WS[k][i]; M, y = lines[m]; r = np.arange(a, b + 1) + lines[k][1] - y; g = (r >= 0) & (r < len(M)) & ~np.isnan(T); v = M[r[g]] - T[g]
+        return g.any() and np.nansum(np.abs(np.nan_to_num(v, nan=1e9)) <= NEAR) >= part * g.sum()
+    for n, k in enumerate(ks):
+        for m in ks[n + 1:]:
+            d = np.abs(R[k][:, None] - R[m][None]).max(2); used = set()
+            for x, y in sorted(zip(*np.nonzero(d <= tol)), key=lambda z: d[z]):
+                if ("k", x) in used or ("m", y) in used or not on(k, q[k][x], m) or not on(m, q[m][y], k):
+                    continue
+                used |= {("k", x), ("m", y)}; out.append(((k, q[k][x]), (m, q[m][y])))
+    return out
 
 
 def look_of(LK, W):
@@ -198,7 +230,7 @@ def look_of(LK, W):
     return min(LK, key=lambda q: abs((q["band"][0] + q["band"][1]) / 2 - x))
 
 
-def sheet(lines, cands, LK, clf, tau, jump=JUMP):
+def sheet(lines, cands, LK, clf, tau, jump=JUMP, price=0., pair=True):
     """lines — {имя: (массив x, y0)}; cands — [(строки, x, номер решения или −1, уверенность)] листа; LK — виды дорожек; clf — модель
     → ({имя: новый массив}, журнал). Линии листа берутся как были: замены одной не меняют признаков другой."""
     out, log = {}, []
@@ -208,15 +240,51 @@ def sheet(lines, cands, LK, clf, tau, jump=JUMP):
     WS = {k: line_windows(LN[k], cands, [l for q, l in LN.items() if q != k]) for k in lines}
     if not any(WS.values()):
         return out, log
-    PA = clf.predict_proba(np.stack([w[3] for ws in WS.values() for w in ws]))[:, 1]; at = 0
+    PA = clf.predict(np.stack([w[3] for ws in WS.values() for w in ws])); PS, at = {}, 0
+    for k, ws in WS.items():
+        PS[k] = PA[at:at + len(ws)].astype(float); at += len(ws)
+    for (k, i), (m, j) in (swaps(WS, lines) if pair else []):             # обмен двух линий — одно решение: оба хода верны или оба нет
+        PS[k][i] = PS[m][j] = (PS[k][i] + PS[m][j]) / 2
     for k, (W, y0) in lines.items():
-        ws = WS[k]; P = PA[at:at + len(ws)]; at += len(ws); t = take(ws, P, tau, jump)
+        ws, P = WS[k], PS[k]; t = take(ws, P, tau, jump, price)
         if not t:
             continue
         N = W.copy()
         for i in t:
             a, b, T, _, _ = ws[i]; q = ~np.isnan(T); N[a:b + 1][q] = T[q]; log.append({"curve": k, "a": a + y0, "b": b + y0, "p": round(float(P[i]), 4)})
         out[k] = N
+    return out, log
+
+
+def law(lines, LK, least=-0.3, grow=300.):
+    """T1 ≤ T2 — физика (пробег ко второму приёмнику не короче; в эталоне 100% строк): участки, где наша T1 правее T2 (≥ MINR строк по > SEP px), меняются ходами.
+    Не меняем, если перевёрнуто больше половины общих строк, против вид кусков (кривые с этими именами на деле другие и пересекаются законно) или шаг какой-то из
+    линий на границе участка вырастает больше чем на grow px (одна из них здесь не на T1 / T2, а на третьей) → ({имя: массив}, журнал)"""
+    out, log = {}, []; P = [(a, b) for a in lines for b in lines if (name_key(a), name_key(b)) == ("T1", "T2")]
+    if not P or not LK:
+        return out, log
+    for a, b in P:
+        (A, ya), (B, yb) = lines[a], lines[b]; lk = look_of(LK, A); lo, hi = max(ya, yb), min(ya + len(A), yb + len(B)); s_ = lambda y: slice(lo - y, hi - y)
+        if lk is not look_of(LK, B) or hi - lo < 100:
+            continue
+        u, v = A[s_(ya)].copy(), B[s_(yb)].copy(); d = np.nan_to_num(u - v); bad = d > SEP; both = ~np.isnan(u) & ~np.isnan(v)
+        e = np.flatnonzero(np.diff(np.pad((d > 0).astype(np.int8), 1))); runs = [(p, q) for p, q in zip(e[::2], e[1::2]) if bad[p:q].sum() >= MINR]
+        if not runs or bad.sum() > .5 * both.sum():
+            continue
+        r = np.arange(hi - lo); keep = np.ones(hi - lo, bool); see = lambda X, m: [int(q) for q in route(lk, X, r[m], lo) if q >= 0]; E = lk["E"][:, :64]
+        for p, q in runs:
+            keep[p:q] = False
+        la, lb = ([*see(X, keep)] for X in (u, v))
+        for p, q in runs:
+            m = np.zeros(hi - lo, bool); m[p:q] = True; ea, eb = see(u, m), see(v, m); g = 0.
+            if min(len(la), len(lb)) >= 50 and min(len(ea), len(eb)) >= 5:
+                L = [E[k].mean(0) for k in (la, lb, ea, eb)]; f = lambda x, y: float(((x - y) ** 2).sum()); g = f(L[2], L[0]) + f(L[3], L[1]) - f(L[2], L[1]) - f(L[3], L[0])
+            st = lambda X, Y, i: float(np.nan_to_num(abs(X[i] - Y[i - 1]))) if 0 < i < hi - lo else 0.                          # шаг через строку i: до неё — ход Y, с неё — ход X
+            new = max(st(v, u, p) - st(u, u, p), st(u, v, q) - st(u, u, q), st(u, v, p) - st(v, v, p), st(v, u, q) - st(v, v, q))
+            if g > least and new <= grow:
+                t = u[p:q].copy(); u[p:q] = v[p:q]; v[p:q] = t; log.append({"curve": a, "with": b, "a": int(p + lo), "b": int(q + lo - 1), "gain": round(g, 3), "law": 1})
+        if any(l["curve"] == a and l["with"] == b for l in log):
+            A, B = A.copy(), B.copy(); A[s_(ya)] = u; B[s_(yb)] = v; out[a], out[b] = A, B
     return out, log
 
 

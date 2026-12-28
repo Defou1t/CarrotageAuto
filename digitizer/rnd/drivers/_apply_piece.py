@@ -70,6 +70,7 @@ ed("auto/emit.py", [
             if not new:
                 break
             lines = {n: (new.get(n, W), y0) for n, (W, y0) in lines.items()}; log += [dict(q, step=k) for q in lg]
+        new, lg = PC.law(lines, LK); lines = {n: (new.get(n, W), y0) for n, (W, y0) in lines.items()}; log += lg      # T1 ≤ T2
     except Exception as e:
         LC._announce(f"⚠ выбор по кускам: {type(e).__name__}: {e} — линии как есть")
         return

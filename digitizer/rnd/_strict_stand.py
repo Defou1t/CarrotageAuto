@@ -15,6 +15,7 @@ r"""_strict_stand.py — СТРОГАЯ МЕРА ВЫБРОСОВ ВЫДАЧИ �
   _strict_stand.py --workers 2 [--filters spike3 spike5 flat ...] [--limit N]  → taskS/_strict_<tag>.tsv, сводка в stdout
 """
 import sys, argparse, json, time
+import os; os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")      # 28.12: по 0.74 ГБ буферов на процесс
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 for _p in (r"F:\nds\Auto", r"F:\nds\Auto\digitizer", r"F:\nds\Auto\digitizer\rnd"):
     sys.path.insert(0, _p)

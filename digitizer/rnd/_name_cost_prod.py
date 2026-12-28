@@ -18,6 +18,7 @@ r"""_name_cost_prod.py — ЦЕНА ИМЕНИ НА ОТГРУЖАЕМОМ ПУ�
   <ComfyUI>\python_embeded\python.exe _name_cost_prod.py --dir F:/nds/output/taskS/ab_gate_fix --mode A
 """
 import sys, argparse, pickle, hashlib
+import os; os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")      # 28.12: numpy и scipy резервируют буферы на все потоки — по 0.74 ГБ на процесс
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path.insert(0, r"F:\nds\Auto")
 sys.path.insert(0, r"F:\nds\Auto\digitizer")
