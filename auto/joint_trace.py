@@ -671,7 +671,7 @@ def track_of(band, tr):
     return max(tr, key=lambda t: min(band[1], tr[t][1]) - max(band[0], tr[t][0]))
 
 
-def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
+def candidates(rgb, slots, frame, lines, path, seg_path, edges_of, looks=None):
     """rgb — скан в системе трасс (выпрямленный, если у рамки есть сдвиг строк); slots — [(имя, top_y, n_rows, (x лево, x право))]; lines — Line ведения
     (новые копируются с линии того же трека); edges_of(имена) → края шкал слотов, x листа. → [(Line с .joint, {строка: x})]"""
     from . import ink_seg as IS
@@ -691,6 +691,9 @@ def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
         if not r["T"]:
             continue
         r["Q"] = embed(net, sub, r["T"])
+        if looks is not None:                                                               # §6.419: вид дорожки — выбору по кускам (`auto/piece.py`)
+            from .piece import looks as _lk
+            looks.append(_lk(P, r["T"], r["V"], r["Q"], y0, x0, tr[t], len(sl)))
         for d, c in solve(r, mods, opt):
             ys = np.fromiter(d.keys(), np.int64, len(d)); xs = np.fromiter(d.values(), np.float64, len(d)); L = copy.copy(next((b for b in lines if b.track_index == t), lines[0]))
             L.track_index = t; L.x_center = float(np.median(xs)); L.x_lo, L.x_hi = float(xs.min()), float(xs.max()); L.y0, L.y1 = int(ys[0]), int(ys[-1]); L.row_cov = float(c["ink"]); L.joint = dict(c)

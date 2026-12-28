@@ -208,7 +208,9 @@ REPLAY_KEYS = {"rdpick": ("rowdec_pick", int), "rdmodel": ("rowdec_pick_model", 
                "lcseg": ("line_choice_seg", str),        # ★ 29.10 (§6.348): сеть туши для признака выбора трассы; "oof:<каталог>"
                "linechoice": ("line_choice", str),      # ★ 04.10 (§6.280): выбор трассы для слота; "oof:<каталог>" — замер
                "nsafter": ("name_style_after", lambda v: bool(int(v))),   # ★ 04.10 (§6.286): имена по стилю ещё раз после выбора
-               "joint": ("joint_trace", str), "jointseg": ("joint_seg", str), "lcset": ("lc_joint_set", float), "lcclean": ("lc_clean", str),   # §6.415: «δP:запас»; §6.411: совместное ведение; "oof:<каталог>" — фолд скважины
+               "joint": ("joint_trace", str), "jointseg": ("joint_seg", str), "lcset": ("lc_joint_set", float), "lcclean": ("lc_clean", str), "lcvote": ("lc_vote", float),
+               "piece": ("piece", str), "piecetau": ("piece_tau", float), "piecejump": ("piece_jump", float), "pieceprice": ("piece_price", float), "piecepass": ("piece_passes", int),   # §6.419: выбор по кускам; "oof:<каталог>"
+               "linesfrom": ("lines_from", str),        # §6.419: хвост повтора — линии готового режима (каталоги через «+», первый, где лист есть) вместо имён, выбора, объездов   # §6.415: «δP:запас»; §6.411: совместное ведение; "oof:<каталог>" — фолд скважины
                "detour": ("detour", str),               # §6.355: объезды; "oof:<каталог>" — модель фолда листа
                "detourseg": ("detour_seg", str),        # §6.355: сеть туши признаков объездов; "oof:<каталог>"
                "detourtau": ("detour_tau", float),
@@ -225,6 +227,25 @@ REPLAY_KEYS = {"rdpick": ("rowdec_pick", int), "rdmodel": ("rowdec_pick_model", 
                "lcnoduparb": ("lc_nodup_arb", str),     # §6.363: модель арбитра раздвигания (oof:<каталог>)
                "lcnoduparbm": ("lc_nodup_arb_m", float),   # §6.363: запас арбитра (< 0 — из модели)
                "hdrswap": ("header_swap", str)}        # §6.386: обмен имён по цвету шапки — JSON {лист: {имя: цвет}}
+
+
+def _hook_lines(E, dirs):
+    """§6.419: повтор хвоста — вместо выбора трассы берутся готовые линии прежнего режима; имена по стилю, объезды и обмен по шапке в описании режима не задавать"""
+    from extract_nlgx import extract, NULL
+    from auto import meta as M
+
+    def ready(spec, model, mapping, traces, get_gray, get_rgb, sheet_name, out, stem, **kw):
+        f = next((q for d in dirs.split("+") for q in sorted((Path(d) / Path(out).name).glob("*_auto.nlgx"))[:1]), None)
+        if f is None:
+            raise RuntimeError(f"нет готовых линий: {Path(out).name}")
+        own = {c["name"]: c for c in extract(str(f))["curves"]}; L = next((v[0] for v in mapping.values()), None); mapping.clear()
+        for c in model.get("curves", []):
+            w = own.get(c["name"])
+            tr = {w["top_y"] + i: x for i, x in enumerate(w["xs"]) if x != NULL} if w and M.mnem_root(c["name"]) != "DA" else None
+            if tr:
+                mapping[c["name"]] = (L, tr)
+        return []
+    E._line_choice_pass = ready
 
 
 def cmd_replay():
@@ -309,6 +330,8 @@ def cmd_replay():
             cfg.cv.joint_trace = ""               # §6.411 — только явно `joint=`
             cfg.cv.lc_joint_set = 0.0             # §6.411 — только явно `lcset=`
             cfg.cv.lc_clean = ""                  # §6.415 — только явно `lcclean=`
+            cfg.cv.lc_vote = 0.0                  # §6.418 — только явно `lcvote=`
+            cfg.cv.piece = ""                     # §6.419 — только явно `piece=`
             cfg.cv.detour = ""                    # §6.355 — только явно `detour=` (и `detourseg=`, `detourtau=`)
             cfg.cv.spike_seg = ""                 # §6.356 — только явно `spikeseg=`
             cfg.cv.level_segvote = 0.0            # §6.357 — только явно `levelsegvote=`
@@ -346,6 +369,10 @@ def cmd_replay():
                             _xc = pickle.load(open(_xp, "rb"))
                             _ex += [(L, unpack(t)) for L, t in (_xc.get(_fld or "alt") or [])]
                     traces.extra = _ex
+                if cfg.cv.piece:                     # §6.419: вид дорожек листа — из файлов стенда (карты и отпечатки вне фолда)
+                    from _piece import look_raw
+                    from auto.piece import looks as _plk
+                    traces.looks = [_plk(*l) for l in (look_raw(sheet_dir(n), shifted=True) or [])]
                 _ac = c.get("alt_conf")              # ⚠ 3-й круг: пустой список у листа без трасс декодера — не «нет»
                 traces.alt_conf = _ac if _ac is not None else CONF.get(src.name)
                 # ⛔ 27.09 (разбор, 2-й круг): вето/взятие без уверенности молча не работают — такие листы считаются
@@ -357,6 +384,8 @@ def cmd_replay():
             (out / "_replay_ok.txt").unlink(missing_ok=True)
             for old in out.glob("*_auto.nlgx"):
                 old.unlink()
+            if getattr(cfg.cv, "lines_from", ""):
+                _hook_lines(E, cfg.cv.lines_from)
             _buf = io.StringIO()
             try:
                 from auto import line_choice as _LCw

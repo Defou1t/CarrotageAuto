@@ -481,6 +481,47 @@ def _line_choice_pass(spec, model, mapping, traces, get_gray, get_rgb, sheet_nam
     return info_.get("pairs", [])                       # §6.361: пары, раздвинутые `line_choice._nodup`
 
 
+def _piece_pass(spec, tau, jump, price, passes, model, mapping, traces, sheet_name, out, stem):
+    """§6.419: выбор по кускам (auto/piece.py). Вид дорожек — `traces.looks` (совместное ведение); нет его или модели — линии как есть.
+    Журнал замен — в `<stem>_piece.json`."""
+    from . import line_choice as LC, piece as PC
+    path, LK = PC.resolve(spec, sheet_name), getattr(traces, "looks", None)
+    if path is None:
+        LC._announce(f"⚠ выбор по кускам ({spec}) НЕ включён: нет модели — линии как есть")
+        return
+    if not LK:
+        return
+    J, old = [], []
+    for L, tr in list(traces or []) + list(getattr(traces, "alt", None) or []) + list(getattr(traces, "extra", None) or []):
+        if len(tr) >= 50:
+            y = np.array(sorted(tr)); c = getattr(L, "joint", None); (J if c is not None else old).append((y, np.array([tr[v] for v in y.tolist()], float), -1 if c is None else int(c["set"]), c))
+    lines, full = {}, {}
+    for c in model.get("curves", []):
+        name = c["name"]
+        if name not in mapping or meta_mod.mnem_root(name) == "DA":
+            continue
+        tr = mapping[name][1]; w = LC.dense_tr({c["top_y"] + i: int(round(tr[c["top_y"] + i])) for i in range(c["n_rows"]) if (c["top_y"] + i) in tr})
+        if len(w) >= 50:
+            y = np.array(sorted(w)); lines[name] = (PC.arr(y, [w[v] for v in y.tolist()], int(y[0]), int(y[-1] - y[0] + 1)), int(y[0])); full[name] = tr
+    try:
+        clf, log, was = PC.load(path), [], dict(lines)
+        for k in range(passes):
+            new, lg = PC.sheet(lines, J + old, LK, clf, tau, jump, price)
+            if not new:
+                break
+            lines = {n: (new.get(n, W), y0) for n, (W, y0) in lines.items()}; log += [dict(q, step=k) for q in lg]
+        new, lg = PC.law(lines, LK); lines = {n: (new.get(n, W), y0) for n, (W, y0) in lines.items()}; log += lg      # T1 ≤ T2
+    except Exception as e:
+        LC._announce(f"⚠ выбор по кускам: {type(e).__name__}: {e} — линии как есть")
+        return
+    for name, (W, y0) in lines.items():
+        q = np.flatnonzero(W != was[name][0]); q = q[~np.isnan(W[q])]
+        if len(q):
+            mapping[name] = (mapping[name][0], {**full[name], **{int(i) + y0: float(W[i]) for i in q}})
+    if log:
+        (Path(out) / f"{stem}_piece.json").write_text(json.dumps(log, ensure_ascii=False), encoding="utf-8")
+
+
 def _slot_tracks(slots, frame):
     """имя слота → дорожка рамки (наибольшее перекрытие шкалы с дорожкой) — то же правило, что в совместном ведении"""
     from .joint_trace import track_of
@@ -509,15 +550,16 @@ def _joint_pass(spec, seg_spec, model, traces, get_rgb, frame, frame_nlgx):
         slots = [(n, c["top_y"], c["n_rows"], (min(min(s["x_left"], s["x_right"]) for s in f), max(max(s["x_left"], s["x_right"]) for s in f)))
                  for n, v in fam.items() if meta_mod.mnem_root(n) != "DA" for c, f in v if f]
         lines = [L for L, _ in list(traces or []) + list(getattr(traces, "alt", None) or [])]
+        looks = []
         new = JT.candidates(rgb, slots, frame, lines, path, seg,
-                            lambda names: [v for n in names for _, f in fam.get(n, []) for s in f for v in (s["x_left"], s["x_right"])])
+                            lambda names: [v for n in names for _, f in fam.get(n, []) for s in f for v in (s["x_left"], s["x_right"])], looks=looks)
     except Exception as e:
         LC._announce(f"⚠ совместное ведение: {type(e).__name__}: {e} — без новых кандидатов")
         return traces
     if new:
         from .trace2d import _WithAlt
         t2 = _WithAlt(traces or []); t2.__dict__.update(getattr(traces, "__dict__", {}))      # копия: в повторе список один на все режимы
-        t2.extra = list(getattr(traces, "extra", None) or []) + new
+        t2.extra = list(getattr(traces, "extra", None) or []) + new; t2.looks = looks
         return t2
     return traces
 
@@ -1096,6 +1138,18 @@ def emit_into_frame(traces, frame_nlgx, frame, out, stem, mnemonics_path,
     _hsp = getattr(_cvp0, "header_swap", "") or ""
     if _hsp:
         _header_swap_pass(_hsp, model, mapping, _get_rgb, Path(frame_nlgx).name, out, stem)
+    # §6.418: голосование решений совместного ведения поверх готовой линии слота (`auto/trace_vote.py`)
+    _lvt = float(getattr(_cvp0, "lc_vote", 0.0) or 0.0)
+    if _lvt > 0:
+        from . import trace_vote as _TV
+        _vl = _TV.sheet(mapping, getattr(traces, "extra", None), model.get("curves", []), meta_mod.mnem_root, _lvt)
+        if _vl:
+            (Path(out) / f"{stem}_vote.json").write_text(json.dumps(_vl, ensure_ascii=False), encoding="utf-8")
+    # §6.419: куски — линия берёт верный ход другого найденного пути там, где ушла на чужую (`auto/piece.py`); последней правкой трассы, до записи
+    _pcp = getattr(_cvp0, "piece", "") or ""
+    if _pcp:
+        _piece_pass(_pcp, float(getattr(_cvp0, "piece_tau", 0.1)), float(getattr(_cvp0, "piece_jump", 30.0)), float(getattr(_cvp0, "piece_price", 200.0)),
+                    int(getattr(_cvp0, "piece_passes", 2)), model, mapping, traces, Path(frame_nlgx).name, out, stem)
     written, wrote_ifd = [], set()
     ink_jobs = []                       # §6.266: (кривая, ifd, xs, сегменты прежнего декодера) — для второго прохода
     for c in model.get("curves", []):
