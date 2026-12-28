@@ -227,10 +227,16 @@ def fit(a):
 
 def sim1(job):
     """лист: линии выдачи после 0, 1, …, p проходов — против эталона"""
-    f, models, tau, passes, hA, jump = job
+    f, models, tau, passes, hA, jump, vote = job
     r = zget(f)
     if not r["LK"]: return None
     nm = r["sheet"]; clf = PC.load(model_of(models, nm, hA)); O, TG = lines_of(r["O"]), truth(r["G"]); out = []
+    if vote:                                                         # §6.418 — голосование решений до кусков (проход 0 — уже после него)
+        from auto import trace_vote as TV
+        J = [(y, x, c) for y, x, s_, c in r["C"] if s_ >= 0]
+        for k, (W, y0) in O.items():
+            q = np.flatnonzero(~np.isnan(W)); v, fr = TV.vote(dict(zip((q + y0).tolist(), W[q].tolist())), J)
+            if fr > 0: ys = np.array(sorted(v)); O[k] = (arr(ys, [v[int(y)] for y in ys], y0, len(W)), y0)
     for p in range(passes + 1):
         if p:
             N, log = PC.sheet(O, r["C"], r["LK"], clf, tau, jump); O = {k: (N.get(k, W), y0) for k, (W, y0) in O.items()}
@@ -242,10 +248,13 @@ def sim1(job):
 def sim(a):
     os.environ["OMP_NUM_THREADS"] = "1"                              # потоки — по листам, а не внутри бустинга
     hA = {l.strip() for l in (TS / "holdoutA_sheets.txt").read_text(encoding="utf-8").splitlines()}; fs = sorted(str(p) for p in Path(a.cache).glob("*.pkl")); fs = fs[:: max(1, len(fs) // a.limit)] if a.limit else fs
-    if a.skip: sk = {l.strip() for l in Path(a.skip).read_text(encoding="utf-8").splitlines()}; fs = [f for f in fs if Path(f).stem not in sk]
+    if a.skip or a.only:
+        from _segpath_var import sheet_dir
+        from _rg_events import src
+        S = src(); ls = lambda q: {sheet_dir(S[l.strip()]) for l in Path(q).read_text(encoding="utf-8").splitlines() if l.strip() in S}; sk, on = ls(a.skip) if a.skip else set(), ls(a.only) if a.only else None; fs = [f for f in fs if Path(f).stem not in sk and (on is None or Path(f).stem in on)]
     for tau in a.tau:
         t0 = time.time()
-        with Pool(a.procs) as p: Z = [z for z in p.imap_unordered(sim1, [(f, a.models, tau, a.passes, hA, a.jump) for f in fs], chunksize=2) if z]
+        with Pool(a.procs) as p: Z = [z for z in p.imap_unordered(sim1, [(f, a.models, tau, a.passes, hA, a.jump, a.vote) for f in fs], chunksize=2) if z]
         if a.dump: pickle.dump(Z, open(f"{a.dump}_{tau}.pkl", "wb"), protocol=4)
         for grp in ("поле+вне", "сорт A"):
             z = [q for q in Z if (q[0] in hA) == (grp == "сорт A")]; print(f"τ {tau} {grp}: листов {len(z)}, слотов эталона {sum(len(q[2]) for q in z)}, {time.time() - t0:.0f} с"); b0 = None
@@ -260,5 +269,5 @@ def sim(a):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["pack", "follow", "extract", "stand", "fit", "sim"]); ap.add_argument("--mode", default="NSE30"); ap.add_argument("--name", default="rn34x"); ap.add_argument("--out", default="F:/nds/output/taskS/piece/a.pkl"); ap.add_argument("--cache", default=CACHE); ap.add_argument("--procs", type=int, default=4); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--tau", type=float, nargs="+", default=[.5, .6, .7, .8, .9]); ap.add_argument("--wpow", type=float, default=0., help="вес окна — длина в этой степени"); ap.add_argument("--train", nargs="+", default=[]); ap.add_argument("--models", default="F:/nds/output/taskS/piece/oof"); ap.add_argument("--jump", type=float, default=80.); ap.add_argument("--after", default="", help="каталог моделей: окна — по линиям после прохода ими"); ap.add_argument("--iters", type=int, default=300); ap.add_argument("--passes", type=int, default=2); ap.add_argument("--skip", default=""); ap.add_argument("--dump", default=""); ap.add_argument("--imp", action="store_true"); ap.add_argument("--quiet", action="store_true"); ap.add_argument("--fresh", type=float, default=8, help="минут после готовности листа"); ap.add_argument("--hours", type=float, default=3); ap.add_argument("--stop", default="F:/nds/output/taskS/piece/STOP"); ap.add_argument("--drop", default="", help="выражение: эти признаки погасить"); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["pack", "follow", "extract", "stand", "fit", "sim"]); ap.add_argument("--mode", default="NSE30"); ap.add_argument("--name", default="rn34x"); ap.add_argument("--out", default="F:/nds/output/taskS/piece/a.pkl"); ap.add_argument("--cache", default=CACHE); ap.add_argument("--procs", type=int, default=4); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--tau", type=float, nargs="+", default=[.5, .6, .7, .8, .9]); ap.add_argument("--wpow", type=float, default=0., help="вес окна — длина в этой степени"); ap.add_argument("--train", nargs="+", default=[]); ap.add_argument("--models", default="F:/nds/output/taskS/piece/oof"); ap.add_argument("--jump", type=float, default=80.); ap.add_argument("--after", default="", help="каталог моделей: окна — по линиям после прохода ими"); ap.add_argument("--vote", action="store_true"); ap.add_argument("--only", default="", help="список листов"); ap.add_argument("--iters", type=int, default=300); ap.add_argument("--passes", type=int, default=2); ap.add_argument("--skip", default=""); ap.add_argument("--dump", default=""); ap.add_argument("--imp", action="store_true"); ap.add_argument("--quiet", action="store_true"); ap.add_argument("--fresh", type=float, default=8, help="минут после готовности листа"); ap.add_argument("--hours", type=float, default=3); ap.add_argument("--stop", default="F:/nds/output/taskS/piece/STOP"); ap.add_argument("--drop", default="", help="выражение: эти признаки погасить"); a = ap.parse_args()
     {"pack": pack_, "follow": follow_, "extract": extract_, "stand": stand, "fit": fit, "sim": sim}[a.cmd](a)
