@@ -52,6 +52,7 @@ ap.add_argument("--extra-cache", nargs="*", default=[], help="§6.287: кэши 
                 "(`traces.extra`) как дополнительные кандидаты, по порядку; `каталог|поле` (по умолчанию alt; extra — у redec с "
                 "`rowdec_extra_thr`); ведение и раскладка — из --cache")
 a = ap.parse_args()
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from _io_prio import own as _own; _own()   # 28.12: рядом с дефрагментацией E: низкий приоритет ввода-вывода = простой
 TS = Path(a.ts)
 CACHE = Path(a.cache)
 T0 = time.time()

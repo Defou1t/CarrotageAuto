@@ -63,7 +63,7 @@ def _vertical_lines(rgb, p, min_h_frac=0.5):
     dark = (im.value_channel(rgb) < p.grid_v_hi).astype(np.uint8)
     vert = cv2.morphologyEx(dark, cv2.MORPH_OPEN,
                             cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, int(min_h_frac * H)))))
-    col = vert.sum(0).astype(np.float64)
+    col = vert.sum(0, dtype=np.float64)
     thr = max(min_h_frac * H * 0.6, 1.0)
     peaks = im.find_peaks(col, min_dist=8, prominence=thr)
     return sorted(int(x) for x in peaks), col

@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--knob", action="append", default=[], help="§6.407: ручка cfg.cv `имя=значение` (стенд A/B путём отгрузки)")
     ap.add_argument("--max-gb", type=float, default=0.0, help="28.12: после листа выделено больше — выйти (драйвер запустит следующий проход)")
     a = ap.parse_args()
+    from _io_prio import own; own()                      # 28.12: рядом с дефрагментацией E: низкий приоритет ввода-вывода = простой
     from dataset_build import find_image
     from auto.config import Config
     from auto import pipeline

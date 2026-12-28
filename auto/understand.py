@@ -390,7 +390,7 @@ def _mid_labels_split(rgb, frame, t, p, fg_full):
     W = x1 - x0
     if W < 300:
         return None
-    col = fg_full[frame.top_y:frame.bottom_y, x0:x1].astype(np.float64).sum(0)
+    col = fg_full[frame.top_y:frame.bottom_y, x0:x1].sum(0, dtype=np.float64)
     col = np.convolve(col, np.ones(15) / 15, mode="same")
     med = float(np.median(col[col > 0])) or 1.0
     # 0.25: долина неидеально пуста — остатки сетки/меток (замер BKZ_4020_4120: 0.11×med)

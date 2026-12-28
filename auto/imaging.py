@@ -225,6 +225,12 @@ def _open_1d(img01, L, axis):
     окно cv2 для rect-ядра — [y-L//2 .. y-L//2+L-1], ОДИНАКОВОЕ для эрозии и дилатации;
     граница эрозии = 255 (не съедает край), дилатации = 0 — у cumsum-версии то же по построению
     (клип индексов = «за краем нулей/единиц нет»)."""
+    if img01.size > 1 << 23:                                     # 28.12: суммы int64 на лист 57877 × 2583 держали ~6 ГБ; полосами поперёк оси
+        out = np.empty(img01.shape, np.uint8); B = max(1, (1 << 22) // img01.shape[axis])          # ответ тот же (ряды независимы)
+        for i in range(0, img01.shape[1 - axis], B):
+            s = (slice(None), slice(i, i + B)) if axis == 0 else slice(i, i + B)
+            out[s] = _open_1d(img01[s], L, axis)
+        return out
     a = L // 2
     n = img01.shape[axis]
     idx = np.arange(n)
@@ -268,7 +274,7 @@ def ink_foreground(rgb, p, prob=None, prob_thr=0.5, drop_structure=True):
 def col_density(mask, x0=0, x1=None, smooth=1):
     """Профиль плотности по СТОЛБЦАМ (для счёта линий: пики = кривые). mask — bool/uint8."""
     x1 = mask.shape[1] if x1 is None else x1
-    col = mask[:, x0:x1].astype(np.float64).sum(0)
+    col = mask[:, x0:x1].sum(0, dtype=np.float64)
     if smooth > 1:
         k = np.ones(smooth) / smooth
         col = np.convolve(col, k, mode="same")
@@ -279,7 +285,7 @@ def row_density(mask, y0=0, y1=None, x0=0, x1=None):
     """Профиль по СТРОКАМ (для детекта сетки/верх-низ рамки)."""
     y1 = mask.shape[0] if y1 is None else y1
     x1 = mask.shape[1] if x1 is None else x1
-    return mask[y0:y1, x0:x1].astype(np.float64).sum(1)
+    return mask[y0:y1, x0:x1].sum(1, dtype=np.float64)
 
 
 def find_peaks(score, min_dist, prominence):

@@ -45,6 +45,7 @@ ap.add_argument("--feat", default="all", choices=["all", "nocur", "mix", "stack"
                 help="nocur — без признаков отношения к нынешней раскладке (here, elsewhere, разницы с нынешним); mix — среднее P двух моделей; "
                      "stack — второй ярус: исходные признаки + P обеих моделей (вне фолда, вложенно) + конкуренция за кандидата между слотами")
 ap.add_argument("--pairwise", action="store_true", help="§6.302: + признак второго яруса — доля побед кандидата в парах внутри слота (парная модель по разностям признаков, вложенно вне фолда)")
+ap.add_argument("--reuse", default="", help="(stack, с --prod-all) дамп стенда на тех же данных: P поля — оттуда, учится только модель на всём")
 ap.add_argument("--prod-all", action="store_true", help="§6.302: модель на всём (line_choice_all) — ещё и на сорте A; только для прода")
 ap.add_argument("--eval-out", action="store_true", help="§6.308: листы вне поля — в фолды по скважинам вместе с полем и в замер (отдельной строкой «вне»)")
 ap.add_argument("--vfeat", default="", help="§6.311: `_slot_scale.py` — + правдоподобие значения кандидата при базовой шкале слота (квантили, нормированные на приор семейства)")
@@ -69,6 +70,7 @@ ap.add_argument("--setmodel", default="", help="§6.344: поправка P вт
 ap.add_argument("--miss", action="store_true", help="§6.301: разбор слотов, где честный кандидат есть, а после назначения слот нечестен")
 ap.add_argument("--dump", default=r"F:/nds/output/taskS/line_choice_assign.pkl")
 a = ap.parse_args()
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from _io_prio import own as _own; _own()   # 28.12: обычный приоритет ввода-вывода (дефрагментация E:)
 from sklearn.ensemble import HistGradientBoostingClassifier
 TS = Path(a.ts)
 lst = lambda f: {l.strip() for l in (TS / f).read_text(encoding="utf-8").splitlines() if l.strip()}
@@ -537,7 +539,12 @@ else:
     P = np.full(len(ROWS), np.nan)
     fs = [x for x in ROWS_OF if x in FIELD]
     MODELS = {}
-    for k in range(a.folds):
+    if a.reuse:                                          # 28.12: фолды уже обучены стендом на тех же данных — P листов поля из его дампа
+        _z = pickle.load(open(a.reuse, "rb")); assert [x[:3] for x in _z["rows"]] == [(r[0], r[1], r[2]) for r in ROWS], "дамп от других данных"
+        assert np.array_equal(np.nan_to_num(np.asarray(_z["X"]), nan=-9e9), np.nan_to_num(np.asarray(X_ALL), nan=-9e9)), "признаки дампа другие"
+        _in = np.array([r[0] in FIELD for r in ROWS]); P[_in] = np.asarray(_z["P"], float)[_in]; del _z
+        print(f"★ --reuse: P листов поля — из {a.reuse}, фолды не учатся; {_mem()}")
+    for k in (() if a.reuse else range(a.folds)):
         p2, te, MODELS[k] = stage2([x for x in fs if FOLD[well(x)] != k] + sorted(out_train(k)), [x for x in fs if FOLD[well(x)] == k],
                                    a.folds - 1)
         P[te] = p2
