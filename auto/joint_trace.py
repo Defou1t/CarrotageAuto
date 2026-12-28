@@ -419,7 +419,7 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
     gate — тушь, не похожая на саму линию, награды не даёт (§6.413)"""
     T, E, L = r["T"], sim["E"], sim["L"]; N, K = len(T), len(P); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T])
     oe = np.argsort(Y1, kind="stable"); pos = np.searchsorted(Y1[oe], Y0); w = np.minimum(L, cap) / sim["T"]      # порядок — по концу куска; pos — сколько кусков кончилось до начала i
-    ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); inl = [[] for _ in range(N)]
+    ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]) * r.get("wt", 1.0); inl = [[] for _ in range(N)]
     for (i, j), c in zip(r["IJ"], lam * -np.log(np.clip(q, 1e-4, 1)) + twice(r)):
         inl[int(j)].append((int(i), float(c)))
     P = [list(x) for x in P]
@@ -591,16 +591,45 @@ def confidence(r, P, p, w, chg):
     return out
 
 
+def columns(slots, tol=.03):
+    """слоты дорожки → группы слотов, чьи полосы шкал перекрываются: на листе с несколькими колонками кривые разных колонок друг друга не касаются (§6.416)"""
+    G, hi = [], -1e9
+    for i in sorted(range(len(slots)), key=lambda i: slots[i]["band"][0]):
+        a, b = slots[i]["band"]
+        if G and a < hi - tol * (b - a):
+            G[-1].append(i); hi = max(hi, b)
+        else:
+            G.append([i]); hi = b
+    return G
+
+
+def column(r, g, G, soft=(0.0, 0.0), taken=()):
+    """запись дорожки для одной колонки: свои куски (середина ближе к её полосе, чем к другим) и ничьи куски соседей не дальше soft[0] ширины полосы от
+    её края — кривая может выйти за шкалу; их тушь стоит soft[1] своей. taken — куски, занятые кривыми других колонок. → (запись, номера кусков)"""
+    x0 = r["x0"]; B = [(min(r["slots"][i]["band"][0] for i in q), max(r["slots"][i]["band"][1] for i in q)) for q in G]; c = np.array([float(np.median(t["c"])) + x0 for t in r["T"]])
+    d = np.stack([np.maximum(np.maximum(a - c, c - b), 0) for a, b in B], 1); j = G.index(g); own = d.argmin(1) == j; free = np.ones(len(c), bool); free[list(taken)] = False
+    keep = own | (free & (d[:, j] < soft[0] * max(B[j][1] - B[j][0], 1.0))); k = np.flatnonzero(keep); m = np.full(len(c), -1); m[k] = np.arange(len(k)); IJ = np.asarray(r["IJ"]).reshape(-1, 2)
+    u = keep[IJ[:, 0]] & keep[IJ[:, 1]] if len(IJ) else np.zeros(0, bool); at = lambda z: [z[i] for i in k]
+    return dict(r, k=len(g), T=at(r["T"]), E=at(r["E"]), B=at(r["B"]), V=r["V"][k], Q=r["Q"][k], IJ=m[IJ[u]] if len(IJ) else IJ, F=r["F"][u] if len(IJ) else r["F"], slots=[r["slots"][i] for i in g],
+                wt=np.where(own, 1.0, soft[1])[k]), k
+
+
 def solve(r, mods, opt=OPT):
-    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] по решениям opt["sets"] подряд; уверенность["set"] — номер решения"""
+    """куски и связи трека (`links` + r["Q"], r["y0"], r["x0"]) → [({строка: x}, уверенность)] по решениям opt["sets"] подряд; уверенность["set"] — номер решения.
+    opt["split"] = [доля, вес] — колонки листа (r["slots"][…]["band"] не перекрываются) ведутся порознь: сначала строго по полосам, затем с выходом за край"""
     from .line_choice import dense_tr
     if not len(r["T"]):
         return []
+    if opt.get("split") and "wt" not in r and len(r.get("slots") or []) > 1 and len(G := columns(r["slots"])) > 1:
+        use = []
+        for g in G:
+            q, ix = column(r, g, G); z = []; solve(q, mods, dict(opt, sets=opt["sets"][:1], paths=z)); use.append({int(ix[v]) for x in z for v in x})
+        return [x for a, g in enumerate(G) for x in solve(column(r, g, G, opt["split"], set().union(*(u for b, u in enumerate(use) if b != a)))[0], mods, opt)]
     m, w, h = mods; p = m.predict_proba(link_x(r))[:, 1] if len(r["IJ"]) else np.zeros(0); L = np.array([len(t["c"]) for t in r["T"]], float); out = []
     loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L)
     for s, (more, over, temp) in enumerate(opt["sets"]):
         sm["T"] = temp; u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
-        q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; gate = opt.get("gate"); again = int(opt.get("pass2", 0)) if gate else 0; P0 = wt = None
+        q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; gate = opt.get("gate"); again = int(opt.get("pass2", 0)) if gate else 0; P0 = None; wt = r.get("wt")
         for ps in range(1 + again):
             fl, N = flow(q, pq, opt["lam"], opt["restart"], wt); P1 = identify(q, fl, N, sm, loc); P0 = P0 or P1
             P = reroute(q, P1, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"], gate=gate); sh = {}
@@ -611,6 +640,8 @@ def solve(r, mods, opt=OPT):
                 P = reroute(q, P, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=2, gate=gate)
             if ps < again:                                                                 # поток заново: тушь, не похожая ни на одну из найденных линий, ему не награда
                 C = centres(P, sm["E"], L); wt = np.interp(np.min([((sm["E"] - m) ** 2).sum(1) for m in C], 0), gate[:2], (1.0, gate[2])) if C else None
+        if "paths" in opt:                                                                  # нужны только сами пути (номера кусков)
+            opt["paths"].extend(P); continue
         chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
         for x in P:
             for v in x:
@@ -656,7 +687,7 @@ def candidates(rgb, slots, frame, lines, path, seg_path, edges_of):
         if y1 - y0 < 64 or x1 - x0 < 64:
             continue
         P = IS.prob_map(rgb, y0, y1, x0, x1, seg_path); P = ((P[0] if P.ndim == 3 else P) * 255).astype(np.uint8); sub = rgb[y0:y0 + P.shape[0], x0:x0 + P.shape[1]]
-        ED = np.array(sorted({float(v) - x0 for v in edges_of({s[0] for s in sl}) if v is not None} or {24.0, P.shape[1] - 24.0})); r = links(P, sub, ED, len(sl)); r.update(y0=y0, x0=x0)
+        ED = np.array(sorted({float(v) - x0 for v in edges_of({s[0] for s in sl}) if v is not None} or {24.0, P.shape[1] - 24.0})); r = links(P, sub, ED, len(sl)); r.update(y0=y0, x0=x0, slots=[dict(band=s[3]) for s in sl])
         if not r["T"]:
             continue
         r["Q"] = embed(net, sub, r["T"])
