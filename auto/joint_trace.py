@@ -20,6 +20,7 @@ import numpy as np
 
 SPUR, MINL, REACH, THR, BIN, PAD = 4, 5, 200, 0.5, 25, 24
 OPT = dict(lam=5.0, restart=60.0, eta=4.0, sweeps=3, swap=0,                                # swap — раундов обмена хвостами (§6.412); 0 — нет
+           gate=None, pass2=0,                                                              # «чужая тушь» (§6.413): (d0, d1, g) — награда за тушь падает с 1 до g при расстоянии куска до вида линии d0…d1; pass2 — повторов потока с этой наградой
            sets=((0, 1, 15.0), (1, 1, 4.0), (0, 0, 4.0)))                                   # решения: (лишних путей сверх K, связи внахлёст разрешены, T отпечатка: меньше — больше доверия)
 NF = 35                                                                                    # признаков у связи (до разностей отпечатков)
 _CK = {}
@@ -269,8 +270,8 @@ def embed(net, rgb, T, tile=1024, mg=64):
 
 
 # ---------------------------------------------------------------- решатель
-def flow(r, p, lam, restart):
-    """→ (связи с потоком [(i, j, m)], N): j = −1 — конец, i = −1 — начало; узлы ≥ N — «разрыв» по строкам (дорогой)"""
+def flow(r, p, lam, restart, wt=None):
+    """→ (связи с потоком [(i, j, m)], N): j = −1 — конец, i = −1 — начало; узлы ≥ N — «разрыв» по строкам (дорогой); wt — множитель награды куска"""
     from scipy.optimize import linprog
     from scipy.sparse import coo_matrix
     T, IJ, K = r["T"], r["IJ"], r["k"]; N = len(T); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T]); L = Y1 - Y0 + 1
@@ -283,7 +284,7 @@ def flow(r, p, lam, restart):
     for b in range(nb - 1):
         add(hub(b), hub(b + 1), 0.0, K)
     src, dst, c, ub = map(np.array, (src, dst, c, ub)); A = len(src); pbar = np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])])
-    n1 = A + np.arange(N); n2 = A + N + np.arange(N); cost = np.concatenate([c, -L * pbar, .02 * L]); up = np.concatenate([ub, np.ones(N), np.full(N, K)]); ro, co, va = [], [], []
+    n1 = A + np.arange(N); n2 = A + N + np.arange(N); cost = np.concatenate([c, -L * pbar * (1.0 if wt is None else wt), .02 * L]); up = np.concatenate([ub, np.ones(N), np.full(N, K)]); ro, co, va = [], [], []
     inn = np.flatnonzero(dst >= 0); ou = np.flatnonzero(src >= 0)
     ro += [dst[inn], M + src[ou]]; co += [inn, ou]; va += [np.ones(len(inn)), np.ones(len(ou))]             # вход(i) − f(i) = 0; выход(i) − f(i) = 0
     for v in (n1, n2):
@@ -412,9 +413,10 @@ def identify(r, fl, N, sim, loc, iters=6, beam=200, seeds=4, cap=400.0):
     return [P[l] for l in range(K)]
 
 
-def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02):
+def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02, gate=None):
     """поочерёдное перепроведение: линия снимается и ведётся заново лучшим путём по графу кусков (динамика по DAG): награда — строки туши плюс
-    сходство с её отпечатком против отпечатков остальных; кусок, занятый другой линией, награды не даёт (слияние разрешено, выгоды нет)"""
+    сходство с её отпечатком против отпечатков остальных; кусок, занятый другой линией, награды не даёт (слияние разрешено, выгоды нет);
+    gate — тушь, не похожая на саму линию, награды не даёт (§6.413)"""
     T, E, L = r["T"], sim["E"], sim["L"]; N, K = len(T), len(P); Y0 = np.array([t["y0"] for t in T]); Y1 = np.array([t["y1"] for t in T])
     oe = np.argsort(Y1, kind="stable"); pos = np.searchsorted(Y1[oe], Y0); w = np.minimum(L, cap) / sim["T"]      # порядок — по концу куска; pos — сколько кусков кончилось до начала i
     ink = L * np.array([.5 * (e["p"] + b["p"]) for e, b in zip(r["E"], r["B"])]); inl = [[] for _ in range(N)]
@@ -433,7 +435,7 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
         D = np.stack([((E - m) ** 2).sum(1) if not np.isnan(m).any() else np.full(N, 9.) for m in MU], 1)
         for l in np.argsort([ink[x].sum() if x else 0 for x in P]):
             use[P[l]] -= 1; ot = np.delete(D, l, 1); id_ = (ot.min(1) - D[:, l]) if K > 1 else np.zeros(N)
-            R = np.where(use > 0, -share * L, ink + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.full(N, -np.inf); bk = np.full(N, -1); top = [(0.0, -1)]
+            R = np.where(use > 0, -share * L, (ink if gate is None else ink * np.interp(D[:, l], gate[:2], (1.0, gate[2]))) + eta * np.clip(w * id_, -1.5 * L, 1.5 * L)); S = np.full(N, -np.inf); bk = np.full(N, -1); top = [(0.0, -1)]
             for i in oe.tolist():
                 s, b = 0.0, -1; best, bi = top[pos[i]]                                      # лучший путь, законченный выше (через разрыв)
                 if bi >= 0 and best - lam * restart > s:
@@ -449,6 +451,18 @@ def reroute(r, P, q, sim, lam, restart, eta=1.0, sweeps=3, cap=400.0, share=0.02
         if not ch:
             break
     return P
+
+
+def centres(P, E, L, cap=400.0):
+    """вид каждой линии: среднее по её собственным (не общим) кускам от 10 строк; пустые пути пропускаются"""
+    use = np.zeros(len(L), int); C = []
+    for x in P:
+        use[x] += 1
+    for x in P:
+        v = [i for i in x if use[i] == 1 and L[i] >= 10] or list(x)
+        if v:
+            C.append(np.average(E[v], axis=0, weights=np.minimum(L[v], cap)))
+    return C
 
 
 def exchange(r, P, q, sim, lam, restart, eta, cap=400.0, rounds=3):
@@ -586,13 +600,17 @@ def solve(r, mods, opt=OPT):
     loc = lambda Q: -np.log(np.clip(h.predict_proba([loc_feats(r, i, j) for i, j in Q])[:, 1], 1e-3, 1)); sm = dict(E=np.concatenate([r["V"] * np.sqrt(w[:9]), r["Q"] * np.sqrt(w[9])], 1), L=L)
     for s, (more, over, temp) in enumerate(opt["sets"]):
         sm["T"] = temp; u = np.ones(len(p), bool) if over else r["F"][:, 34] == 0
-        q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; fl, N = flow(q, pq, opt["lam"], opt["restart"]); P0 = identify(q, fl, N, sm, loc)
-        P = reroute(q, P0, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"]); sh = {}
-        for _ in range(int(opt.get("swap", 0))):
-            P, z = exchange(q, P, pq, sm, opt["lam"], opt["restart"], opt["eta"])
-            if not z:
-                break
-            P = reroute(q, P, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=2)
+        q = dict(r, k=r["k"] + more, IJ=r["IJ"][u], F=r["F"][u]); pq = p[u]; gate = opt.get("gate"); again = int(opt.get("pass2", 0)) if gate else 0; P0 = wt = None
+        for ps in range(1 + again):
+            fl, N = flow(q, pq, opt["lam"], opt["restart"], wt); P1 = identify(q, fl, N, sm, loc); P0 = P0 or P1
+            P = reroute(q, P1, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=opt["sweeps"], gate=gate); sh = {}
+            for _ in range(int(opt.get("swap", 0))):
+                P, z = exchange(q, P, pq, sm, opt["lam"], opt["restart"], opt["eta"])
+                if not z:
+                    break
+                P = reroute(q, P, pq, sm, opt["lam"], opt["restart"], eta=opt["eta"], sweeps=2, gate=gate)
+            if ps < again:                                                                 # поток заново: тушь, не похожая ни на одну из найденных линий, ему не награда
+                C = centres(P, sm["E"], L); wt = np.interp(np.min([((sm["E"] - m) ** 2).sum(1) for m in C], 0), gate[:2], (1.0, gate[2])) if C else None
         chg = [float(1 - L[list(set(x) & set(y))].sum() / max(1, L[list(set(x) | set(y))].sum())) if x or y else 0.0 for x, y in zip(P0, P)]
         for x in P:
             for v in x:
